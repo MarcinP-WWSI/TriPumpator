@@ -141,10 +141,12 @@ class Session(QObject):
         if (g := self._window_geo("main")) is not None:
             self.main_panel.move(*g)
 
+        if (geo := self._stored_geometry(f"pump{pid}")) is not None:
+            win.restoreGeometry(geo)
+
         self.main_panel.show()
 
     def _raise_tools(self) -> None:
-        print("DBG raise_tools: wołane")
         for win in self._windows.values():
             win.show()
             win.raise_()
@@ -166,11 +168,14 @@ class Session(QObject):
         """
         pos = self._settings.value("window_pos", {}) or {}
         for pid, win in self._windows.items():
-            pos[f"pump{pid}"] = [win.x(), win.y()]
+            self._settings.setValue(
+                f"pump{pid}_geometry",
+                win.saveGeometry().toBase64().data().decode("ascii"))
         if self._programator is not None:
-            pos["programator"] = [
-                self._programator.x(), self._programator.y(),
-                self._programator.width(), self._programator.height()]
+            self._settings.setValue(
+                "programator_geometry",
+                self._programator.saveGeometry().toBase64().data()
+                .decode("ascii"))
         if self.main_panel is not None:
             pos["main"] = [self.main_panel.x(), self.main_panel.y()]
         self._settings.setValue("window_pos", pos)
@@ -186,6 +191,17 @@ class Session(QObject):
             except (TypeError, ValueError):
                 return None
         return None
+
+    def _stored_geometry(self, key: str) -> bytes | None:
+        """Zapisana geometria (base64 QByteArray z saveGeometry)."""
+        b64 = self._settings.value(f"{key}_geometry")
+        if not b64 or not isinstance(b64, str):
+            return None
+        try:
+            from PyQt6.QtCore import QByteArray
+            return QByteArray.fromBase64(b64.encode("ascii"))
+        except Exception:
+            return None
 
     # --------------------------------------------------- operacje globalne
 
@@ -225,16 +241,24 @@ class Session(QObject):
     # -------------------------------------------------------- programator
 
     def open_programator(self) -> None:
+        """Pokaż Programator (jedna instancja na sesję).
+
+        Geometria przez saveGeometry/restoreGeometry — ręczne x,y
+        przelicza DWM przy każdym show na Tool+StaysOnTop (y dryfuje
+        o wysokość ramki, kumulatywnie; wykryte printem 46->16->-14).
+        restoreGeometry zna ramkę i nie dryfuje.
+        """
+        geo = self._stored_geometry("programator")
         if self._programator is None:
             prog = ProgramatorWindow(self._pumps)
             prog._runner.finished.connect(self.stop_all)
             prog._runner.stopped.connect(self.stop_all)
-            if (g := self._window_geo("programator")) is not None:
-                if len(g) == 4:
-                    prog.setGeometry(*g)      # x, y, w, h — resize'owalne
-                else:
-                    prog.move(*g)
             self._programator = prog
+        else:
+            if geo is not None:
+                self._programator.restoreGeometry(geo)
+        if geo is not None:
+            self._programator.restoreGeometry(geo)
         self._programator.show()
         self._programator.raise_()
         self._programator.activateWindow()
