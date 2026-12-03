@@ -80,6 +80,7 @@ class Op(Enum):
     SET_DIAMETER = auto()        # mm: float
     CLEAR_DISPENSED = auto()
     POLL = auto()                # status + objętość
+    SET_SAFETY_TIMEOUT = auto()
 
 
 @dataclass
@@ -98,6 +99,7 @@ class PumpStatus:
     alarm: str | None = None          # kod alarmu modelu, nie tekst
     raw: str = ""
     seq: int | None = None  # znacznik emisji workera (testy/FakeHandle: None)
+    safety_fault: bool = False  # True = wyłączona przez SAF (A?T)
 
 
 @dataclass(frozen=True)
@@ -124,6 +126,8 @@ class PumpCapabilities:
     force_setting: bool = False      # P11 Elite: komenda FORCE
     force_range: tuple[float, float] = (1.0, 100.0)    # procent
     set_rate_while_running: bool = False
+    safety_timeout: bool = False  # AL-1000: SAF; P11/demo: brak
+    safety_timeout_range: tuple[int, int] = (1, 255)  # SAF: sekundy, manual
 
 
 class BasePumpDriver(ABC):

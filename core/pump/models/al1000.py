@@ -55,6 +55,7 @@ class AL1000Driver(BasePumpDriver):
         diameter_setting=True,
         diameter_range=(0.1, 50.0),
         set_rate_while_running=True,
+        safety_timeout=True,  # SAF — patrz execute(SET_SAFETY_TIMEOUT)
     )
 
     ADDR = 0  # jedna pompa na port — adres sieciowy bez znaczenia
@@ -69,6 +70,12 @@ class AL1000Driver(BasePumpDriver):
         "terminator": b"\x03",
     }
 
+    DEFAULT_SAFETY_TIMEOUT = 10  # s; konfig: settings "safety_timer"
+
+    def _current_saf(self) -> int:
+        return self._safety_timeout if self._safety_timeout \
+            else self.DEFAULT_SAFETY_TIMEOUT
+
     def __init__(self, transport):
         super().__init__(transport)
         self._direction: str | None = None
@@ -79,6 +86,8 @@ class AL1000Driver(BasePumpDriver):
         self._alarm: str | None = None
         self._target_volume: float | None = None   # wartość w _vol_unit
         self._vol_unit: str = "mL"                 # jednostki obj. pompy
+        self._safety_timeout: int | None = None  # sek; None = nieznane
+        self._safety_fault = False  # widziany A?T od syncu
 
     # ------------------------------------------------------------ rdzeń
 
@@ -89,9 +98,9 @@ class AL1000Driver(BasePumpDriver):
             raise TimeoutError(f"AL-1000: brak odpowiedzi na {text!r}")
         resp = parse_response(reply)
         if resp.is_alarm:
-            # odpowiedź alarmowa = komenda NIE została wykonana;
-            # alarm potwierdzi następna udana wymiana (manual)
             self._alarm = resp.alarm
+            if resp.alarm == "T":
+                self._safety_fault = True  # A?T: timeout komunikacji
             return resp
         if resp.is_error:
             code = resp.error or "?"
@@ -118,9 +127,16 @@ class AL1000Driver(BasePumpDriver):
 
     def execute(self, op: Op, **kw) -> PumpStatus:
         match op:
-            case Op.START:   resp = self._req("RUN")
-            case Op.STOP:    resp = self._req("STP")
-            case Op.PURGE:   resp = self._req("PUR")
+            case Op.START:
+                # uzbrój SAF przed biegiem: pompa biegnie => SAF aktywny
+                self._req(f"SAF {self._current_saf()}")
+                resp = self._req("RUN")
+            case Op.STOP:
+                self._req("SAF 0")  # rozbrój — świadomy stop
+                resp = self._req("STP")
+            case Op.PURGE:
+                self._req(f"SAF {self._current_saf()}")
+                resp = self._req("PUR")
             case Op.SET_RATE:
                 unit = norm_unit(kw.get("unit", "mL/h"))
                 if unit not in UNIT_TO_AL:
@@ -148,6 +164,13 @@ class AL1000Driver(BasePumpDriver):
                 resp = self._req("CLD INF")
                 resp = self._req("CLD WDR")
             case Op.POLL:              resp = self._req("DIS")
+            case Op.SET_SAFETY_TIMEOUT:
+                secs = int(kw["seconds"])
+                lo, hi = self.capabilities.safety_timeout_range
+                if not lo <= secs <= hi:
+                    raise PumpCommandError(
+                        f"SAF poza zakresem {lo}-{hi}s: {secs}")
+                resp = self._req(f"SAF {secs}")
             case _:                   raise ValueError(op)
 
         if not resp.is_alarm:     # wykonane — cache PRZED statusem
@@ -205,6 +228,12 @@ class AL1000Driver(BasePumpDriver):
                 self._diameter = float(resp.data.strip())
             except ValueError:
                 pass
+        resp = self._req("SAF")
+        if not resp.is_alarm:
+            try:
+                self._safety_timeout = int(resp.data.strip())
+            except ValueError:
+                pass
         self._sync_vol()
 
     def _sync_vol(self) -> None:
@@ -227,6 +256,7 @@ class AL1000Driver(BasePumpDriver):
 
     def _to_status(self, resp) -> PumpStatus:
         st = PumpStatus(raw=resp.data)
+        st.safety_fault = self._safety_fault
 
         if resp.is_alarm:
             st.alarm = resp.alarm
@@ -282,6 +312,9 @@ if __name__ == "__main__":
             if self.alarm_next:
                 self.alarm_next = False
                 return r("?S", status="A")
+            if self.saf_next:
+                self.saf_next = None
+                return r("?" + "T", status="A")  # A?T: timeout SAF
             if cmd == "":        return r(status=st)
             if cmd == "VER":     return r("NEAL1000V2.2")
             if cmd == "DIR":     return r(self.direction)
@@ -303,6 +336,12 @@ if __name__ == "__main__":
             if cmd == "STP":
                 self.running = False
                 return r(status="S")
+            if cmd.startswith("SAF"):
+                parts = cmd.split()
+                if len(parts) > 1:
+                    self.saf = int(parts[1])
+                    return r(status=st)
+                return r(f"{self.saf}", st)  # query
             if cmd == "CLD INF": self.disp["I"] = 0.0
             if cmd == "CLD WDR": self.disp["W"] = 0.0
             return r(status=st)             # RAT itd. — akceptacja
@@ -393,5 +432,30 @@ if __name__ == "__main__":
         raise AssertionError("powinno rzucić PumpCommandError")
     except PumpCommandError as e:
         assert "NA" in str(e)
+
+        # 12. SAF: uzbrojenie przed RUN/PUR, rozbrojenie przed STP;
+        #     A?T => safety_fault w statusie (sticky do rozbrojenia)
+        from core.pump.models.al1000 import AL1000Driver as _AL
+
+        t3 = _FakeTransport()
+        d3 = AL1000Driver(t3)
+        d3.query_version()
+        assert d3._safety_timeout is not None  # sync SAF przy identify
+        d3.execute(Op.START)
+        assert t3.sent[-2:] == ["SAF 10", "RUN"]
+        d3.execute(Op.STOP)
+        assert t3.sent[-2:] == ["SAF 0", "STP"]
+        d3.execute(Op.SET_SAFETY_TIMEOUT, seconds=5)
+        assert t3.sent[-1] == "SAF 5"
+        d3.execute(Op.START)
+        assert t3.sent[-2] == ["SAF 5", "RUN"]  # nadpisany z konfigu
+        t3.saf_next = "A?T"  # symulacja wygaśnięcia SAF
+        st = d3.poll()
+        assert st.safety_fault is True  # rozpoznanie safety!
+        # komunikacja wróciła (poll działa) — sticky do rozbrojenia:
+        st = d3.poll()
+        assert st.safety_fault is True
+        d3.execute(Op.STOP)
+        assert d3.poll().safety_fault is False  # SAF 0 czyści fault
 
     print("al1000: OK")

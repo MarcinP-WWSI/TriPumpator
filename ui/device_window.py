@@ -94,7 +94,6 @@ class PumpWindow(QWidget):
         self.setWindowTitle(f"Pompa {pump_id} — {caps.name}")
 
         # 2. aliasy: reszta kodu i testy czytają jak dotąd
-        # 2. aliasy: reszta kodu i testy czytają jak dotąd
         for name in ("link_label", "model_label", "version_label",
                      "collapse_btn", "alarm_banner", "settings_box",
                      "dir_combo", "dir_cur", "rate_spin", "rate_unit",
