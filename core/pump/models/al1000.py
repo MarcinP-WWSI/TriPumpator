@@ -133,6 +133,7 @@ class AL1000Driver(BasePumpDriver):
                 resp = self._req("RUN")
             case Op.STOP:
                 self._req("SAF 0")  # rozbrój — świadomy stop
+                self._safety_fault = False  # rozbrojenie czyści safety fault
                 resp = self._req("STP")
             case Op.PURGE:
                 self._req(f"SAF {self._current_saf()}")
@@ -166,10 +167,13 @@ class AL1000Driver(BasePumpDriver):
             case Op.POLL:              resp = self._req("DIS")
             case Op.SET_SAFETY_TIMEOUT:
                 secs = int(kw["seconds"])
+                self._safety_timeout = secs
                 lo, hi = self.capabilities.safety_timeout_range
                 if not lo <= secs <= hi:
                     raise PumpCommandError(
                         f"SAF poza zakresem {lo}-{hi}s: {secs}")
+                if secs == 0:
+                    self._safety_fault = False  # rozbrojenie czyści fault
                 resp = self._req(f"SAF {secs}")
             case _:                   raise ValueError(op)
 
@@ -297,6 +301,8 @@ if __name__ == "__main__":
             self.target = 10.5          # mL (fake raportuje zawsze ML)
             self.disp = {"I": 0.500, "W": 0.200}
             self.alarm_next = False
+            self.saf_next = None  # A?T na żądanie (symulacja SAF)
+            self.saf = 10  # domyślny SAF pompy (query zwraca)
 
         def request(self, frame):
             text = frame.decode("ascii").strip()
@@ -312,9 +318,9 @@ if __name__ == "__main__":
             if self.alarm_next:
                 self.alarm_next = False
                 return r("?S", status="A")
-            if self.saf_next:
+            if self.saf_next is not None:
                 self.saf_next = None
-                return r("?" + "T", status="A")  # A?T: timeout SAF
+                return r("?T", status="A")  # A?T: timeout komunikacji SAF
             if cmd == "":        return r(status=st)
             if cmd == "VER":     return r("NEAL1000V2.2")
             if cmd == "DIR":     return r(self.direction)
@@ -346,23 +352,27 @@ if __name__ == "__main__":
             if cmd == "CLD WDR": self.disp["W"] = 0.0
             return r(status=st)             # RAT itd. — akceptacja
 
+
     t = _FakeTransport()
     d = AL1000Driver(t)
 
-    # 1. identyfikacja: VER + sync DIR/DIA/VOL (cache dla GUI)
+    # 1. identyfikacja: VER + sync DIR/DIA/SAF/VOL (cache dla GUI)
     assert d.query_version() == "NEAL1000V2.2"
-    assert t.sent == ["VER", "DIR", "DIA", "VOL"]
+    assert t.sent == ["VER", "DIR", "DIA", "SAF", "VOL"]
     assert d._direction == "INF"
     assert d._diameter == 14.43
     assert d._target_volume == 10.5 and d._vol_unit == "mL"
+    assert d._safety_timeout == 10  # SAF z syncu
 
-    # 2. stop -> zwykły RAT; w pracy -> RAT C (bez resetu programu)
+    # 2. STOP -> SAF 0 przed STP; START -> SAF przed RUN
     d.execute(Op.SET_RATE, value=250, unit="mL/h")
     assert t.sent[-1] == "RAT 250 MH"
     d.execute(Op.START)
-    assert t.sent[-1] == "RUN"
-    d.execute(Op.SET_RATE, value=125.5, unit="μL/min")   # μ greckie -> norm
+    assert t.sent[-2:] == ["SAF 10", "RUN"]
+    d.execute(Op.SET_RATE, value=125.5, unit="μL/min")  # μ -> norm
     assert t.sent[-1] == "RAT C 125.5 UM"
+    d.execute(Op.STOP)
+    assert t.sent[-2:] == ["SAF 0", "STP"]
 
     # 3. format liczb: max 4 cyfry, max 3 po kropce
     assert _fmt(0.033) == "0.033" and _fmt(1000) == "1000"
@@ -378,53 +388,58 @@ if __name__ == "__main__":
     assert t.sent[-2] == "DIA 14.43" and t.sent[-1] == "VOL"
     assert d._diameter == 14.43 and d._target_volume == 10.5
 
-    # 5. target w µL: 500 µL -> 0.5 mL -> "VOL 0.5" (pompa w mL)
+    # 5. target w µL; 0 = praca ciągła
     st = d.execute(Op.SET_TARGET_VOLUME, volume=500, unit="µL")
     assert t.sent[-1] == "VOL 0.5"
     assert st.target_volume == 0.5 and st.target_volume_unit == "mL"
     assert d._target_volume == 0.5
-    d.execute(Op.SET_TARGET_VOLUME, volume=12.5)     # mL domyślnie
+    d.execute(Op.SET_TARGET_VOLUME, volume=12.5)
     assert t.sent[-1] == "VOL 12.5"
-    d.execute(Op.SET_TARGET_VOLUME, volume=0)        # 0 = praca ciągła
+    d.execute(Op.SET_TARGET_VOLUME, volume=0)
     assert t.sent[-1] == "VOL 0" and d._target_volume is None
 
-    # 6. limity wg Appendix A — średnica z identify (DIA query)
-    assert d.validate_rate(370.0, "mL/h") is None     # Ø14.43: ~370.2
+    # 6. limity wg Appendix A (Ø14.43)
+    assert d.validate_rate(370.0, "mL/h") is None
     assert d.validate_rate(380.0, "mL/h") is not None
-    assert d.validate_rate(2.0, "mL/min") is None     # 120 mL/h — OK
-    assert d.validate_rate(0.001, "mL/h") is not None  # poniżej min
+    assert d.validate_rate(2.0, "mL/min") is None
+    assert d.validate_rate(0.001, "mL/h") is not None
 
-    # 7. poll: status biegu + dispensed + średnica z cache
+    # 7. poll: bieg + dispensed + średnica z cache
+    #    (test 2 zakończył STOP-em — przywróć bieg przed asercjami)
+    d.execute(Op.START)
+    assert t.sent[-2:] == ["SAF 10", "RUN"]  # bieg wraca (z SAF)
     st = d.poll()
     assert st.running and st.direction == "INF"
     assert st.dispensed == 0.500 and st.dispensed_unit == "mL"
     assert st.diameter == 14.43
 
-    # 8. alarm blokuje komendę; następna wymiana potwierdza alarm
+    # 8. zwykły alarm (stall): blokuje komendę, nie jest safety fault.
+    #    UWAGA: alarm_next konsumuje PIERWSZĄ ramkę — używamy komendy
+    #    bez pary SAF (SET_RATE/RAT), bo STOP to para "SAF 0"+STP
+    #    i alarm zjadałby SAF-0, nie STP.
     t.alarm_next = True
-    st = d.execute(Op.STOP)
-    assert st.alarm == "S" and st.running is False    # STP nie wykonany
-    assert t.running                                 # fake dalej pompuje
-    st = d.poll()
-    assert st.alarm is None and st.running           # DIS potwierdził
+    st = d.execute(Op.SET_RATE, value=300, unit="mL/h")
+    assert st.alarm == "S" and st.running is False  # RAT zablokowany
+    assert t.running  # pompa dalej pompuje (z testu 7)
+    assert st.safety_fault is False  # zwykły alarm ≠ safety fault
+    st = d.poll()  # DIS potwierdza alarm
+    assert st.alarm is None and st.running
+    assert st.safety_fault is False
 
-    # 9. prawdziwy stop + czyszczenie obu liczników
+    # 9. prawdziwy stop (SAF 0 + STP) + czyszczenie liczników
     d.execute(Op.STOP)
-    assert t.sent[-1] == "STP" and not t.running
+    assert t.sent[-2:] == ["SAF 0", "STP"] and not t.running
     d.execute(Op.CLEAR_DISPENSED)
     assert t.sent[-2:] == ["CLD INF", "CLD WDR"]
     st = d.poll()
     assert not st.running and st.dispensed == 0.0
+
 
     # 10. błąd komendy -> wyjątek z kodem
     class _BadTransport(_FakeTransport):
         def request(self, frame):
             return bytes([STX]) + b"0S?NA" + bytes([ETX])
 
-    # 11. deklaratywne niewspieranie: target czasu i siły (manual AL-1000
-    #     nie definiuje zadnego odpowiednika TTIME/FORCE w RS-232)
-    assert AL1000Driver.capabilities.target_time is False
-    assert AL1000Driver.capabilities.force_setting is False
 
     d2 = AL1000Driver(_BadTransport())
     try:
@@ -433,29 +448,36 @@ if __name__ == "__main__":
     except PumpCommandError as e:
         assert "NA" in str(e)
 
-        # 12. SAF: uzbrojenie przed RUN/PUR, rozbrojenie przed STP;
-        #     A?T => safety_fault w statusie (sticky do rozbrojenia)
-        from core.pump.models.al1000 import AL1000Driver as _AL
+    # 11. deklaratywne: target czasu i siły — brak w protokole AL-1000
+    assert AL1000Driver.capabilities.target_time is False
+    assert AL1000Driver.capabilities.force_setting is False
 
-        t3 = _FakeTransport()
-        d3 = AL1000Driver(t3)
-        d3.query_version()
-        assert d3._safety_timeout is not None  # sync SAF przy identify
-        d3.execute(Op.START)
-        assert t3.sent[-2:] == ["SAF 10", "RUN"]
-        d3.execute(Op.STOP)
-        assert t3.sent[-2:] == ["SAF 0", "STP"]
-        d3.execute(Op.SET_SAFETY_TIMEOUT, seconds=5)
-        assert t3.sent[-1] == "SAF 5"
-        d3.execute(Op.START)
-        assert t3.sent[-2] == ["SAF 5", "RUN"]  # nadpisany z konfigu
-        t3.saf_next = "A?T"  # symulacja wygaśnięcia SAF
-        st = d3.poll()
-        assert st.safety_fault is True  # rozpoznanie safety!
-        # komunikacja wróciła (poll działa) — sticky do rozbrojenia:
-        st = d3.poll()
-        assert st.safety_fault is True
-        d3.execute(Op.STOP)
-        assert d3.poll().safety_fault is False  # SAF 0 czyści fault
+    # 12. SAF: uzbrojenie/rozbrojenie, A?T => safety_fault (sticky),
+    #     SET_SAFETY_TIMEOUT z konfigu, czyszczenie fault przez SAF 0
+    t3 = _FakeTransport()
+    d3 = AL1000Driver(t3)
+    d3.query_version()
+    assert d3._safety_timeout == 10  # sync SAF przy identify
+    d3.execute(Op.START)
+    assert t3.sent[-2:] == ["SAF 10", "RUN"]
+    d3.execute(Op.STOP)
+    assert t3.sent[-2:] == ["SAF 0", "STP"]
+
+    d3.execute(Op.SET_SAFETY_TIMEOUT, seconds=5)
+    assert t3.sent[-1] == "SAF 5" and d3._safety_timeout == 5
+    d3.execute(Op.START)
+    assert t3.sent[-2:] == ["SAF 5", "RUN"]  # nadpisany z konfigu
+
+    # A?T: pompa wyłączona przez SAF — rozpoznanie + sticky
+    t3.saf_next = "A?T"
+    st = d3.poll()
+    assert st.safety_fault is True  # rozpoznanie safety!
+    assert st.running is False  # pompa stoi (A = nie biegnie)
+    st = d3.poll()  # komunikacja wróciła
+    assert st.safety_fault is True  # sticky do rozbrojenia
+
+    # rozbrojenie (STOP = SAF 0) czyści fault
+    d3.execute(Op.STOP)
+    assert d3.poll().safety_fault is False
 
     print("al1000: OK")
