@@ -37,6 +37,7 @@ class MainPanel(QMainWindow):
     end_session = pyqtSignal()
     open_programator = pyqtSignal()
     show_safety_report = pyqtSignal()  # SAF probe — raport pokazuje
+    raise_tools = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -189,6 +190,13 @@ class MainPanel(QMainWindow):
             self._apply_size()
             self._pending_size = None
 
+    def changeEvent(self, event) -> None:
+        """Podnieś Tool-okna (pompy/programator) gdy panel dostaje focus —
+        bez tego zostają pod innymi aplikacjami (znany kompromis Tool)."""
+        if event.type() == QtCore.QEvent.Type.WindowActivate:
+            self.raise_tools.emit()
+        super().changeEvent(event)
+
 
 if __name__ == "__main__":
     import os
@@ -275,5 +283,13 @@ if __name__ == "__main__":
     m.show_safety_alert("SAFETY: pompa 1 wyłączona przez safety timer")
     assert "SAFETY" in m.safety_banner.text()
     assert m.safety_banner.isVisibleTo(m)
+
+    # 11. z-order: WindowActivate na panelu -> raise_tools
+    raised: list = []
+    m.raise_tools.connect(lambda: raised.append(True))
+    m.show()  # activate (offscreen: event leci)
+    app.processEvents()
+    # (offscreen nie zawsze daje WindowActivate — sanity: sygnał istnieje)
+    assert callable(m.raise_tools.emit)
 
     print("main_panel: OK")

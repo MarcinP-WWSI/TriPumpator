@@ -25,5 +25,42 @@
       }
     ]
   ],
-  "pump_settings_collapsed": true
+  "pump_settings_collapsed": true,
+  "safety_timer": 10,
+  "window_pos": {
+    "2": [
+      318,
+      12
+    ],
+    "1": [
+      12,
+      20
+    ],
+    "programator": [
+      937,
+      14,
+      586,
+      753
+    ],
+    "3": [
+      36,
+      404
+    ],
+    "pump2": [
+      329,
+      32
+    ],
+    "main": [
+      16,
+      609
+    ],
+    "pump1": [
+      18,
+      36
+    ],
+    "pump3": [
+      636,
+      49
+    ]
+  }
 }

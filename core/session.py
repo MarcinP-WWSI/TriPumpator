@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Callable
 import time
 from PyQt6.QtCore import QObject, pyqtSignal
+from PyQt6.QtWidgets import QMessageBox
 
 from core.pump.base import Op, PumpStatus
 from core.pump.worker import PumpHandle, make_pump
@@ -99,6 +100,9 @@ class Session(QObject):
             win = PumpWindow(pid, handle)
             win.closed.connect(lambda pid=pid: self.remove_pump(pid))
             self._windows[pid] = win
+            # w pętli per pompa, przed show:
+            if (g := self._window_geo(f"pump{pid}")) is not None:
+                win.move(*g)
             win.show()
 
             handle.start()                  # wątek w górę jako OSTATNI
@@ -122,6 +126,7 @@ class Session(QObject):
         self.main_panel.end_session.connect(self.shutdown_all)
         self.main_panel.open_programator.connect(self.open_programator)
         self.main_panel.show_safety_report.connect(self._show_safety_report)
+        self.main_panel.raise_tools.connect(self._raise_tools)
 
         # T4->GUI: alerty safety/awarii do panelu (banner)
         self.safety_alert.connect(self.main_panel.show_safety_alert)
@@ -133,11 +138,49 @@ class Session(QObject):
             if h.capabilities.safety_timeout:
                 h.submit(Op.SET_SAFETY_TIMEOUT, seconds=safety)
 
+        if (g := self._window_geo("main")) is not None:
+            self.main_panel.move(*g)
         self.main_panel.show()
+
+    def _raise_tools(self) -> None:
+        for win in self._windows.values():
+            win.raise_()
+        if self._programator is not None:
+            self._programator.raise_()
 
     def _settings_value(self, key: str, default):
         """Odczyt z tripumpator.json (seam testowy: _settings podmieniany)."""
         return self._settings.value(key, default)
+
+    def _save_window_positions(self) -> None:
+        """Zapis pozycji okien do tripumpator.json.
+
+        Pompy/MainPanel: x,y (rozmiar OWN — setFixedSize/arytmetyka).
+        Programator: x,y,w,h — JEDYNE okno resize'owalne przez usera.
+        """
+        pos = self._settings.value("window_pos", {}) or {}
+        for pid, win in self._windows.items():
+            pos[f"pump{pid}"] = [win.x(), win.y()]
+        if self._programator is not None:
+            pos["programator"] = [
+                self._programator.x(), self._programator.y(),
+                self._programator.width(), self._programator.height()]
+        if self.main_panel is not None:
+            pos["main"] = [self.main_panel.x(), self.main_panel.y()]
+        self._settings.setValue("window_pos", pos)
+
+    def _window_geo(self, key: str) -> tuple | None:
+        """Zapisana geometria okna: (x, y) albo (x, y, w, h)."""
+        pos = self._settings.value("window_pos", {}) or {}
+        g = pos.get(key)
+        if isinstance(g, (list, tuple)) and len(g) in (2, 4):
+            try:
+                vals = [int(v) for v in g]
+                return tuple(vals)
+            except (TypeError, ValueError):
+                return None
+        return None
+
     # --------------------------------------------------- operacje globalne
 
     def start_all(self) -> None:
@@ -176,16 +219,15 @@ class Session(QObject):
     # -------------------------------------------------------- programator
 
     def open_programator(self) -> None:
-        """Pokaż Programator (jedna instancja na sesję, nieomalne).
-
-        Podpinamy T1: koniec procedury (finished) LUB przerwanie
-        (stopped) => STOP wszystkich pomp (zasada stanowiska:
-        procedura pada => pompy gasimy świadomie).
-        """
         if self._programator is None:
             prog = ProgramatorWindow(self._pumps)
             prog._runner.finished.connect(self.stop_all)
             prog._runner.stopped.connect(self.stop_all)
+            if (g := self._window_geo("programator")) is not None:
+                if len(g) == 4:
+                    prog.setGeometry(*g)      # x, y, w, h — resize'owalne
+                else:
+                    prog.move(*g)
             self._programator = prog
         self._programator.show()
         self._programator.raise_()
@@ -293,7 +335,8 @@ class Session(QObject):
         if self._shutting_down:
             return
         self._shutting_down = True
-        # T3: najpierw STOP wszystkich + drain, POTEM ubijanie wątków
+        # pełny B: pozycje okien do tripumpator.json PRZED zamknięciem
+        self._save_window_positions()
         self.stop_all(drain=True)
         for pid in list(self._pumps):
             self.remove_pump(pid)
@@ -467,5 +510,32 @@ if __name__ == "__main__":
 
     session2.shutdown_all()
     assert session2._pumps == {} and session2.main_panel is None
+
+    # A3. pełny B: pozycje okien — zapis w shutdown, odtworzenie w start
+    st_pos = FakeSettings()
+
+
+    def make_session_pos() -> Session:
+        """Fabryka sesji A3: własne fake'y, licznik lokalny per sesja
+        (lekcja z A2/runnera: liczniki współdzielone między sesjami
+        = IndexError przy drugiej — patrz linia 514)."""
+        fakes = [FakeHandle(), FakeHandle()]
+        n: list[int] = []
+        return Session(pump_factory=lambda p, k:
+        n.append(1) or fakes[len(n) - 2])
+
+    session_pos = make_session_pos()
+    session_pos._settings = st_pos
+    session_pos.start([(None, DEMO), (None, DEMO)])
+    session_pos._windows[1].move(111, 222)  # "ręczne" przesunięcie
+    session_pos.shutdown_all()
+    assert st_pos.d["window_pos"]["pump1"] == [111, 222], st_pos.d
+
+    # odtworzenie: nowa sesja z tym samym settings (świeży licznik!)
+    session_pos2 = make_session_pos()
+    session_pos2._settings = st_pos
+    session_pos2.start([(None, DEMO), (None, DEMO)])
+    assert (session_pos2._windows[1].x(),
+            session_pos2._windows[1].y()) == (111, 222)
 
     print("session: OK")

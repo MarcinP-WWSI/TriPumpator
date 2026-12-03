@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtCore import pyqtSignal, Qt
 from PyQt6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QDoubleSpinBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel,
@@ -252,7 +252,8 @@ class ProgramatorWindow(QMainWindow):
     closed = pyqtSignal()
 
     def __init__(self, handles: dict[int, PumpHandle], parent=None):
-        super().__init__(parent)
+        super().__init__(parent)  # <- wstaw właściwe argumenty
+        self.setWindowFlag(Qt.WindowType.Tool, True)
         self.setWindowTitle("TriPumpator — Programator")
         self._handles = dict(handles)
         self._runner = ProcedureRunner(self._handles)
@@ -736,4 +737,8 @@ if __name__ == "__main__":
         d_mcond.cond_timeout_spin.setValue(45.0)
         st = d_mcond._cond_result_step(d_mcond._step)
         assert st.timeout_s == 45.0
+
+        # 14. Tool window: Programator też bez paska zadań (opcja B)
+        assert bool(w2.windowFlags() & Qt.WindowType.Tool)
+
     print("programator_window: OK")

@@ -32,7 +32,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 
-from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtCore import pyqtSignal, Qt
 from PyQt6.QtWidgets import (
     QMessageBox, QWidget,
 )
@@ -73,6 +73,9 @@ class PumpWindow(QWidget):
     def __init__(self, pump_id, handle, confirm_purge=None,
                  settings=None, parent=None):
         super().__init__(parent)
+        # Tool window: bez wpisu w pasku zadań (Alt-Tab wiecej zwięzłe);
+        # zapis pozycji w tripumpator.json robi Session (patrz niżej)
+        self.setWindowFlag(Qt.WindowType.Tool, True)
         self._handle = handle
         self._syncing = False
         self._running = False
@@ -855,5 +858,9 @@ if __name__ == "__main__":
     w_r.collapse_btn.setChecked(True)  # drugi: zwija
     app.processEvents()
     assert not w_r.rate_spin.isVisibleTo(w_r)
+
+    # 20. Tool window: bez wpisu w pasku zadań (opcja B)
+    assert bool(w_p.windowFlags() & Qt.WindowType.Tool), \
+        "PumpWindow ma być Tool"
 
     print("device_window: OK")
