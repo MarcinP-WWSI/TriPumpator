@@ -8,7 +8,15 @@ dependencies = [
     "pyqt6==6.11.0",
     "pyserial>=3.5",
     "pyvium==0.3.0",
+
 ]
+
+[dependency-groups]
+dev = ["pytest>=8.0"]
 
 [project.scripts]
 tripumpator = "main:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

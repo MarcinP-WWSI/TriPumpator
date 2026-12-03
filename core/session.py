@@ -100,9 +100,8 @@ class Session(QObject):
             win = PumpWindow(pid, handle)
             win.closed.connect(lambda pid=pid: self.remove_pump(pid))
             self._windows[pid] = win
-            # w pętli per pompa, przed show:
-            if (g := self._window_geo(f"pump{pid}")) is not None:
-                win.move(*g)
+            if (geo := self._stored_geometry(f"pump{pid}")) is not None:
+                win.restoreGeometry(geo)  # PRZED show — zna ramkę
             win.show()
 
             handle.start()                  # wątek w górę jako OSTATNI
@@ -131,19 +130,14 @@ class Session(QObject):
         # T4->GUI: alerty safety/awarii do panelu (banner)
         self.safety_alert.connect(self.main_panel.show_safety_alert)
 
-        # SAF: wartość z tripumpator.json (selector) -> wszystkie pompy
-        # z capability safety_timeout (AL-1000); START sam uzbraja z cache
+        # SAF: wartość z tripumpator.json -> pompy z safety_timeout
         safety = self._settings_value("safety_timer", 10)
         for h in self._pumps.values():
             if h.capabilities.safety_timeout:
                 h.submit(Op.SET_SAFETY_TIMEOUT, seconds=safety)
 
-        if (g := self._window_geo("main")) is not None:
-            self.main_panel.move(*g)
-
-        if (geo := self._stored_geometry(f"pump{pid}")) is not None:
-            win.restoreGeometry(geo)
-
+        if (geo := self._stored_geometry("main")) is not None:
+            self.main_panel.restoreGeometry(geo)  # zna ramkę, nie dryfuje
         self.main_panel.show()
 
     def _raise_tools(self) -> None:
@@ -161,25 +155,27 @@ class Session(QObject):
         return self._settings.value(key, default)
 
     def _save_window_positions(self) -> None:
-        """Zapis pozycji okien do tripumpator.json.
+        """Zapis geometrii okien do tripumpator.json (base64 saveGeometry).
 
-        Pompy/MainPanel: x,y (rozmiar OWN — setFixedSize/arytmetyka).
-        Programator: x,y,w,h — JEDYNE okno resize'owalne przez usera.
+        saveGeometry/restoreGeometry (nie ręczne x,y!): DWM przy show na
+        Tool+StaysOnTop przelicza client<->frame i tyka y o wysokość
+        ramki (wykryte printem: 46 -> 16 -> -14, kumulatywnie).
+        saveGeometry zna ramkę i nie dryfuje.
         """
-        pos = self._settings.value("window_pos", {}) or {}
-        # _save_window_positions, per pompa:
         for pid, win in self._windows.items():
             self._settings.setValue(
                 f"pump{pid}_geometry",
                 win.saveGeometry().toBase64().data().decode("ascii"))
-        # main panel:
-        self._settings.setValue(
-            "main_geometry",
-            self.main_panel.saveGeometry().toBase64().data()
-            .decode("ascii"))
         if self.main_panel is not None:
-            pos["main"] = [self.main_panel.x(), self.main_panel.y()]
-        self._settings.setValue("window_pos", pos)
+            self._settings.setValue(
+                "main_geometry",
+                self.main_panel.saveGeometry().toBase64()
+                .data().decode("ascii"))
+        if self._programator is not None:
+            self._settings.setValue(
+                "programator_geometry",
+                self._programator.saveGeometry().toBase64()
+                .data().decode("ascii"))
 
     def _window_geo(self, key: str) -> tuple | None:
         """Zapisana geometria okna: (x, y) albo (x, y, w, h)."""
@@ -255,11 +251,8 @@ class Session(QObject):
             prog._runner.finished.connect(self.stop_all)
             prog._runner.stopped.connect(self.stop_all)
             self._programator = prog
-        else:
-            if geo is not None:
-                self._programator.restoreGeometry(geo)
         if geo is not None:
-            self._programator.restoreGeometry(geo)
+            self._programator.restoreGeometry(geo)  # zawsze PRZED show
         self._programator.show()
         self._programator.raise_()
         self._programator.activateWindow()
@@ -378,195 +371,3 @@ class Session(QObject):
             panel, self.main_panel = self.main_panel, None
             panel.close()              # end_session -> shutdown_all: no-op
         self.session_ended.emit()
-
-
-# ---------------------------------------------------------------- testy
-if __name__ == "__main__":
-    import os
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    import time
-
-    from PyQt6.QtCore import QObject as _QObj, pyqtSignal as _sig
-    from PyQt6.QtWidgets import QApplication, QMessageBox
-
-    app = QApplication([])
-
-    from core.pump.base import PumpCapabilities
-
-    # ================= A: routing na fake handles (bez wątków) ==========
-    class FakeHandle(_QObj):
-        status = _sig(object)
-        version = _sig(str)
-        error = _sig(str)
-        online = _sig()
-        offline = _sig()
-
-        capabilities = PumpCapabilities(name="Fake")
-
-        def __init__(self):
-            super().__init__()
-            self.ops: list = []
-            self.closed = False
-
-        def submit(self, op, **kw):
-            self.ops.append((op, kw))
-            return True
-
-        def start(self):
-            pass
-
-        def validate_rate(self, value, unit):
-            return None
-
-        def pending_status(self):
-            return 0
-
-        def close(self):
-            self.closed = True
-
-    fakes = [FakeHandle(), FakeHandle()]
-    made: list = []
-    session = Session(pump_factory=lambda port, key: made.append(
-        (port, key)) or fakes[len(made) - 1])
-
-    AL, DEMO = "WPI AL-1000", "Pompa demo (symulator)"
-    session.start([("COM3", AL), (None, DEMO)])
-    assert made == [("COM3", AL), (None, DEMO)]
-
-    t = session.main_panel.table
-    assert t.rowCount() == 2 and t.item(0, 1).text() == "Fake"
-
-    fakes[0].status.emit(PumpStatus(running=True, rate=100.0,
-                                    rate_unit="mL/h"))
-    assert t.item(0, 3).text() == "pracuje"
-    fakes[1].online.emit()
-    assert t.item(1, 2).text() == "ONLINE"
-
-    fakes[0].version.emit("V-TEST")
-    assert session._windows[1].version_label.text() == "V-TEST"
-
-    session.main_panel.start_all_btn.click()
-    assert fakes[0].ops[-1] == (Op.START, {}) \
-        and fakes[1].ops[-1] == (Op.START, {})
-    session.main_panel.stop_all_btn.click()
-    assert fakes[1].ops[-1] == (Op.STOP, {})
-
-    # T2: error pompy => STOP wszystkich + safety_alert (NIE panel!)
-    alerts: list = []
-    session.safety_alert.connect(alerts.append)
-    fakes[0].error.emit("test: komenda odrzucona")
-    assert fakes[0].ops[-1] == (Op.STOP, {})
-    assert fakes[1].ops[-1] == (Op.STOP, {})
-    assert any("AWARIA pompy 1" in a for a in alerts), \
-        f"brak alertu: {alerts}"
-
-    # T-safety: safety fault w statusie => stop + komunikat SAFETY
-    got_alerts: list = []
-    session.safety_alert.connect(got_alerts.append)
-    fakes[0].status.emit(PumpStatus(running=False, safety_fault=True))
-    assert any("SAFETY" in a for a in got_alerts)
-    assert fakes[0].ops[-1] == (Op.STOP, {})   # stop po fault
-
-    class FakeSettings:
-        def __init__(self):        self.d = {}
-        def value(self, k, default=None): return self.d.get(k, default)
-        def setValue(self, k, v):   self.d[k] = v
-
-    # T4->GUI: safety_alert -> banner panelu; SAF z settings na start
-    st_safety = FakeSettings()
-    st_safety.d["safety_timer"] = 7
-    fakes_s = [FakeHandle(), FakeHandle()]
-    n = [0]
-    session_s = Session(pump_factory=lambda p, k:
-    n.append(1) or fakes_s[len(n) - 2])
-    session_s._settings = st_safety  # seam (jak w GUI z JSON)
-    session_s.start([(None, DEMO), (None, DEMO)])
-    # demo nie ma safety_timeout -> brak SAF w ops:
-    assert all(op != Op.SET_SAFETY_TIMEOUT for op, _ in fakes_s[0].ops)
-    fakes_s[0].status.emit(PumpStatus(running=False, safety_fault=True))
-    t = session_s.main_panel.table
-    alerts = session_s.main_panel.safety_banner.text()
-    assert "SAFETY" in alerts and "AWARIA" in alerts, \
-        f"banner={alerts!r}"
-
-    # remove_pump => STOP przed zamknięciem (T3)
-    f1_ops = len(fakes[0].ops)
-    session._windows[1].close()
-    assert fakes[0].ops[f1_ops:] == [(Op.STOP, {})]  # STOP, potem close
-    assert fakes[0].closed and 1 not in session._pumps
-
-    got_end: list = []
-    session.session_ended.connect(lambda: got_end.append(True))
-    session.shutdown_all()
-    assert fakes[1].closed and got_end == [True] and session._pumps == {}
-    session.shutdown_all()
-    assert got_end == [True]
-
-    # ================= B: integracja z prawdziwymi wątkami (demo) =======
-    def wait(cond, timeout: float = 6.0) -> bool:
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            app.processEvents()       # dostarcza queued signals z QThread
-            if cond():
-                return True
-            time.sleep(0.02)
-        return False
-
-    session2 = Session()              # prawdziwy make_pump
-    session2.start([(None, DEMO), (None, DEMO)])
-    t2 = session2.main_panel.table
-
-    assert wait(lambda: t2.item(0, 2).text() == "ONLINE"
-                and t2.item(1, 2).text() == "ONLINE"), "brak ONLINE"
-    assert wait(lambda: session2._windows[1].version_label.text()
-                == "DEMO-1.0"), "brak wersji"
-    assert wait(lambda: t2.item(0, 3).text() != "—"), "brak statusu"
-
-    session2.main_panel.start_all_btn.click()
-    assert wait(lambda: t2.item(0, 3).text() == "pracuje"
-                and t2.item(1, 3).text() == "pracuje"), "brak pracuje"
-
-    # T1 przez GUI: koniec procedury => pompy stoją
-    session2.main_panel.open_programator.emit()
-    prog = session2._programator
-    assert prog is not None
-    from core.proc.steps import CommandStep, ProcCmd
-    prog._steps = [CommandStep(ProcCmd.START, (1,))]
-    prog._on_run()
-    assert wait(lambda: prog.status_label.text() == "zakończono")
-    # procedura skończona => finished => stop_all => pompy stoją:
-    assert wait(lambda: t2.item(0, 3).text() == "stop"
-                and t2.item(1, 3).text() == "stop"), \
-        "koniec procedury nie zatrzymał pomp"
-
-    session2.shutdown_all()
-    assert session2._pumps == {} and session2.main_panel is None
-
-    # A3. pełny B: pozycje okien — zapis w shutdown, odtworzenie w start
-    st_pos = FakeSettings()
-
-
-    def make_session_pos() -> Session:
-        """Fabryka sesji A3: własne fake'y, licznik lokalny per sesja
-        (lekcja z A2/runnera: liczniki współdzielone między sesjami
-        = IndexError przy drugiej — patrz linia 514)."""
-        fakes = [FakeHandle(), FakeHandle()]
-        n: list[int] = []
-        return Session(pump_factory=lambda p, k:
-        n.append(1) or fakes[len(n) - 2])
-
-    session_pos = make_session_pos()
-    session_pos._settings = st_pos
-    session_pos.start([(None, DEMO), (None, DEMO)])
-    session_pos._windows[1].move(111, 222)  # "ręczne" przesunięcie
-    session_pos.shutdown_all()
-    assert st_pos.d["window_pos"]["pump1"] == [111, 222], st_pos.d
-
-    # odtworzenie: nowa sesja z tym samym settings (świeży licznik!)
-    session_pos2 = make_session_pos()
-    session_pos2._settings = st_pos
-    session_pos2.start([(None, DEMO), (None, DEMO)])
-    assert (session_pos2._windows[1].x(),
-            session_pos2._windows[1].y()) == (111, 222)
-
-    print("session: OK")

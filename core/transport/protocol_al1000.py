@@ -134,33 +134,3 @@ def parse_response(frame: bytes) -> AL1000Response:
         error = data[1:].strip()
 
     return AL1000Response(address, status, data, alarm=alarm, error=error)
-
-
-if __name__ == "__main__":
-    r = parse_response(b"\x021I\x03")
-    assert (r.address, r.status) == (1, "I")
-    assert not r.is_alarm and not r.is_error
-
-    r = parse_response(b"\x021SNEAL1000V2.2\x03")
-    assert r.data == "NEAL1000V2.2" and r.status == "S"
-
-    r = parse_response(b"\x021A?S\x03")
-    assert r.is_alarm and r.alarm == "S" and "STALL" in r.status_text
-
-    r = parse_response(b"\x021S?OOR\x03")
-    assert r.is_error and r.error == "OOR" and r.error_text
-
-    r = parse_response(b"\x020S?\x03")
-    assert r.is_error and r.error == ""      # samo "?" = nierozpoznana
-
-    assert build_command(1, "run") == b"1RUN\r"
-    assert build_command(0) == b"0\r"
-
-    for bad in (b"", b"\x021I", b"1I\x03", b"\x02XI\x03"):
-        try:
-            parse_response(bad)
-            raise AssertionError(f"powinno rzucić: {bad!r}")
-        except AL1000CommError:
-            pass
-
-    print("protocol_al1000: OK")
