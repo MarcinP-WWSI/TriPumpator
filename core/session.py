@@ -140,13 +140,19 @@ class Session(QObject):
 
         if (g := self._window_geo("main")) is not None:
             self.main_panel.move(*g)
+
         self.main_panel.show()
 
     def _raise_tools(self) -> None:
+        print("DBG raise_tools: wołane")
         for win in self._windows.values():
+            win.show()
             win.raise_()
+            win.activateWindow()    # <- dopisz na próbę
         if self._programator is not None:
+            self._programator.show()
             self._programator.raise_()
+            self._programator.activateWindow()
 
     def _settings_value(self, key: str, default):
         """Odczyt z tripumpator.json (seam testowy: _settings podmieniany)."""

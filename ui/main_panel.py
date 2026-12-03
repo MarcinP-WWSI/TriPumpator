@@ -190,12 +190,15 @@ class MainPanel(QMainWindow):
             self._apply_size()
             self._pending_size = None
 
-    def changeEvent(self, event) -> None:
-        """Podnieś Tool-okna (pompy/programator) gdy panel dostaje focus —
-        bez tego zostają pod innymi aplikacjami (znany kompromis Tool)."""
-        if event.type() == QtCore.QEvent.Type.WindowActivate:
-            self.raise_tools.emit()
-        super().changeEvent(event)
+    def mousePressEvent(self, event) -> None:
+        """Klik w panelu = podnieś Tool-okna (pompy/Programator).
+
+        changeEvent z WindowActivate NIE przychodzi dla Tool-okien na
+        Windows (wykryte printem: tylko 33/99/105) — z-order podnosimy
+        na pewnym evencie user-interakcji.
+        """
+        self.raise_tools.emit()
+        super().mousePressEvent(event)
 
 
 if __name__ == "__main__":
