@@ -167,15 +167,16 @@ class Session(QObject):
         Programator: x,y,w,h — JEDYNE okno resize'owalne przez usera.
         """
         pos = self._settings.value("window_pos", {}) or {}
+        # _save_window_positions, per pompa:
         for pid, win in self._windows.items():
             self._settings.setValue(
                 f"pump{pid}_geometry",
                 win.saveGeometry().toBase64().data().decode("ascii"))
-        if self._programator is not None:
-            self._settings.setValue(
-                "programator_geometry",
-                self._programator.saveGeometry().toBase64().data()
-                .decode("ascii"))
+        # main panel:
+        self._settings.setValue(
+            "main_geometry",
+            self.main_panel.saveGeometry().toBase64().data()
+            .decode("ascii"))
         if self.main_panel is not None:
             pos["main"] = [self.main_panel.x(), self.main_panel.y()]
         self._settings.setValue("window_pos", pos)
