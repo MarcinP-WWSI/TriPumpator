@@ -210,6 +210,23 @@ class SelectorWindow(QDialog):
         self._rows_box = QVBoxLayout()
         root.addLayout(self._rows_box)
 
+        # Safety timer (AL-1000: SAF) — globalny dla sesji; zapis do JSON.
+        # Pompa biegnie => SAF uzbrojony (driver); tu tylko wartość.
+        safety_row = QHBoxLayout()
+        safety_row.addWidget(QLabel("Safety timer [s]:"))
+        self.safety_spin = QDoubleSpinBox()
+        self.safety_spin.setDecimals(0)
+        self.safety_spin.setRange(1, 255)  # SAF: manual
+        self.safety_spin.setValue(int(
+            self._settings.value("safety_timer", 10)))
+        self.safety_spin.setToolTip(
+            "Czas bez komunikacji, po którym pompa sama się zatrzymuje\n"
+            "(AL-1000: SAF). Pompa biegnie => SAF uzbrojony automatycznie.\n"
+            "Zbyt mały czas = fałszywe alarmy przy obciążonym porcie.")
+        safety_row.addWidget(self.safety_spin)
+        safety_row.addStretch()
+        root.addLayout(safety_row)
+
         btns = QHBoxLayout()
         add_btn = QPushButton("+ Dodaj pompę")
         add_btn.clicked.connect(lambda: self._add_row())
@@ -290,6 +307,8 @@ class SelectorWindow(QDialog):
                 seen.add(port)
             cfg.append((None if demo else port, key, row.setup_out()))
         self._settings.setValue("rows", [[p, k, s] for p, k, s in cfg])
+        safety = int(self.safety_spin.value())
+        self._settings.setValue("safety_timer", safety)
         self.session_requested.emit(cfg)
         self.accept()
 
@@ -460,6 +479,17 @@ if __name__ == "__main__":
     s7.refresh_ports()
     assert s7.rows[0].port_cb.count() == 4
     assert s7.rows[0].port_cb.currentData() == "COM5"
+
+    # 10b. safety timer: zapis do settings przy emit, restor przy budowie
+    st2 = FakeSettings()
+    st2.d["safety_timer"] = 15
+    s10 = SelectorWindow(scan_source=src, settings=st2,
+                         error_reporter=errs.append)
+    assert s10.safety_spin.value() == 15  # restor z JSON
+    s10.safety_spin.setValue(20)
+    s10.rows[0].port_cb.setCurrentIndex(1)
+    s10._emit()
+    assert st2.d["safety_timer"] == 20  # zapis przy emit
 
     # 11. persystencja JSON (regresja): round-trip, cicha porażka I/O,
     #     uszkodzony plik, scenariusz przez selector

@@ -20,7 +20,7 @@ from PyQt6 import QtCore
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import (
     QHBoxLayout, QMainWindow, QPushButton, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QWidget, QLabel,
+    QTableWidgetItem, QVBoxLayout, QWidget, QLabel, QMessageBox,
 )
 from core.pump.base import PumpStatus, fmt_dispensed
 
@@ -36,6 +36,7 @@ class MainPanel(QMainWindow):
     stop_all = pyqtSignal()
     end_session = pyqtSignal()
     open_programator = pyqtSignal()
+    show_safety_report = pyqtSignal()  # SAF probe — raport pokazuje
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -65,9 +66,24 @@ class MainPanel(QMainWindow):
         self.btn_prog.clicked.connect(self.open_programator.emit)
         head.addWidget(self.btn_prog)
 
+        self.btn_safety = QPushButton("SAF…")
+        self.btn_safety.setToolTip(
+            "Najgorszy interwał komunikacji per pompa + sugerowany SAF.\n"
+            "Badaj przy pełnym obciążeniu (wszystkie pompy + procedura).")
+        self.btn_safety.clicked.connect(self.show_safety_report.emit)
+        head.addWidget(self.btn_safety)
+
         head.addStretch()
         head.addWidget(self.online_label)
         root.addLayout(head)
+
+        # banner SAFETY/awarii — leci z Session.safety_alert
+        self.safety_banner = QLabel(" ")
+        self.safety_banner.setStyleSheet(
+            "background-color: #c62828; color: white; padding: 4px;"
+            "font-weight: bold;")
+        self.safety_banner.hide()  # pusty start (wiersz rezerwowany)
+        root.addWidget(self.safety_banner)
 
         self.table = QTableWidget(0, len(_COLS))
         self.table.setHorizontalHeaderLabels(_COLS)
@@ -81,6 +97,11 @@ class MainPanel(QMainWindow):
         self.setCentralWidget(central)
 
     # ------------------------------------------------------------- API
+
+    def show_safety_alert(self, msg: str) -> None:
+        """Slot pod Session.safety_alert — banner awarii/safety."""
+        self.safety_banner.setText(f"⚠ {msg}")
+        self.safety_banner.show()
 
     def set_pumps(self, pumps: list[tuple[int, str]]) -> None:
         """Zbuduj tabelę: [(pump_id, model_name), ...]."""
@@ -249,5 +270,10 @@ if __name__ == "__main__":
     # 9. zamknięcie panelu = koniec sesji
     m.close()
     assert events == ["start", "stop", "end"]
+
+    # 10. banner safety/awarii: leci z Session.safety_alert (slot)
+    m.show_safety_alert("SAFETY: pompa 1 wyłączona przez safety timer")
+    assert "SAFETY" in m.safety_banner.text()
+    assert m.safety_banner.isVisibleTo(m)
 
     print("main_panel: OK")

@@ -68,6 +68,14 @@ class PumpHandle:
         """Ops w kolejce workera (niedebrane) — do progu bramki."""
         return self._worker._queue.qsize()
 
+    def max_gap_s(self) -> float:
+        """Najgorszy interwał między udanymi wymianami (SAF stats).
+        Czytane z GUI-wątku; resetowane przez reset_safety_stats."""
+        return self._worker.max_gap_s
+
+    def reset_safety_stats(self) -> None:
+        """Zeruj statystykę gapa (przed pomiarem obciążeniowym)."""
+        self._worker.max_gap_s = 0.0
 
 class PumpWorker(QObject):
     # statusy i wyniki komend (GUI rysuje z tego)
@@ -90,6 +98,10 @@ class PumpWorker(QObject):
         self._silent = 0            # licznik kolejnych braków odpowiedzi
         self._link_up = False
         self._seq = 0
+        # SAFETY: najgorszy interwał między udanymi wymianami —
+        # pod WantedSafetyTimer (pomiar empiryczny pod SAF n)
+        self._last_ok = time.monotonic()
+        self.max_gap_s = 0.0  # czytane z GUI (GIL-atomowy float)
 
 
     # ------------------------------------------------------------- pętla
@@ -122,7 +134,9 @@ class PumpWorker(QObject):
             self._link_up = False
             self.offline.emit()
             return
+
         self._link_up = True
+        self._last_ok = time.monotonic()  # SAF: identyfikacja = udana
         self.version.emit(v)
         self.online.emit()
 
@@ -134,6 +148,7 @@ class PumpWorker(QObject):
         except Exception:
             return
         self._link_up = True
+        self._last_ok = time.monotonic()  # SAF: identyfikacja = udana
         self._silent = 0
         self.version.emit(v)
         self.online.emit()
@@ -152,8 +167,13 @@ class PumpWorker(QObject):
                 st = self.driver.execute(op, **kw)
 
             st.seq = _seq
+            # SAFETY: udana wymiana -> statystyka gapa (dla SAF n)
+            now = time.monotonic()
+            self.max_gap_s = max(self.max_gap_s, now - self._last_ok)
+            self._last_ok = now
             self.status.emit(st)
             self._mark_online()
+
         except TransportError as e:
             self._mark_offline(str(e), try_reopen=True)
         except TimeoutError:
