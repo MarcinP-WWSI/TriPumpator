@@ -177,18 +177,6 @@ class Session(QObject):
                 self._programator.saveGeometry().toBase64()
                 .data().decode("ascii"))
 
-    def _window_geo(self, key: str) -> tuple | None:
-        """Zapisana geometria okna: (x, y) albo (x, y, w, h)."""
-        pos = self._settings.value("window_pos", {}) or {}
-        g = pos.get(key)
-        if isinstance(g, (list, tuple)) and len(g) in (2, 4):
-            try:
-                vals = [int(v) for v in g]
-                return tuple(vals)
-            except (TypeError, ValueError):
-                return None
-        return None
-
     def _stored_geometry(self, key: str) -> bytes | None:
         """Zapisana geometria (base64 QByteArray z saveGeometry)."""
         b64 = self._settings.value(f"{key}_geometry")

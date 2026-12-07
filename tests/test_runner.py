@@ -392,3 +392,57 @@ def test_gate_seq_threshold(wait_for):
         st13.seq = seq
         hs._s.status.emit(st13)
     assert wait_for(lambda: fin == [True])
+
+def test_loop_counter_in_status(handles, wait_for):
+    """Licznik pętli w statusie kroku: [pętla c/t] wg ustalenia UX #2."""
+    seen, fin = [], []
+    r = ProcedureRunner(handles)
+    r.step_changed.connect(lambda i, t, s: seen.append((i, s)))
+    r.finished.connect(lambda: fin.append(True))
+    r.error.connect(lambda e: None)
+    r.stopped.connect(lambda: None)
+    proc = [
+        LoopStartStep(3),
+        CommandStep(ProcCmd.START, (1,)),
+        CommandStep(ProcCmd.WAIT, None, {"seconds": 0.1}),
+        LoopEndStep(),
+    ]
+    assert r.run(proc)
+    assert wait_for(lambda: fin == [True])
+    starts = [s for _, s in seen if "Start pomp" in s and "[pętla" in s]
+    assert len(starts) == 3                     # 3 iteracje
+    assert any("[pętla 1/3]" in s for s in starts)
+    assert any("[pętla 2/3]" in s for s in starts)
+    assert any("[pętla 3/3]" in s for s in starts)
+    # LoopEnd po ostatniej iteracji: stos pusty -> bez [pętla]
+    ends = [s for _, s in seen if "KONIEC PĘTLI" in s]
+    assert ends and "[pętla" not in ends[-1]   # pop po 3. iteracji
+
+
+def test_flow_accumulates_despite_clear(handles, wait_for):
+    """Cykl [mL]: akumulacja odporna na CLD (baseline przenoszony)."""
+    flow_snap: list = []
+    r = ProcedureRunner(handles)
+    r.flow_progress.connect(lambda f: flow_snap.append(dict(f)))
+    r.finished.connect(lambda: fin.append(True)) if (fin := []) else None
+    r.error.connect(lambda e: None)
+    r.stopped.connect(lambda: None)
+    h1 = handles[1]
+    proc = [
+        CommandStep(ProcCmd.START, (1,)),
+        ConditionStep(CondCmd.STOPPED, 1, timeout_s=5.0),
+    ]
+    assert r.run(proc)
+    # symulacja: pompa przelewała 2.5 mL, potem CLD (spadek do 0)
+    h1._s.status.emit(PumpStatus(running=True, dispensed=1.0,
+                                 dispensed_unit="mL"))
+    h1._s.status.emit(PumpStatus(running=True, dispensed=2.5,
+                                 dispensed_unit="mL"))
+    h1._s.status.emit(PumpStatus(running=False, dispensed=0.0,
+                                 dispensed_unit="mL"))  # CLD na pompie
+    # CLD nie odejmuje: flow trzyma 1.5 (1.0->2.5 = +1.5)
+    assert wait_for(lambda: flow_snap
+                    and abs(flow_snap[-1][1] - 1.5) < 1e-6), \
+        flow_snap[-3:] if len(flow_snap) >= 3 else flow_snap
+    # stop przez bramkę (nie error)
+    assert wait_for(lambda: fin == [True])

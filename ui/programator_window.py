@@ -132,7 +132,6 @@ class _StepDialog(QDialog):
                     w = QLineEdit(str(step.args.get(name, "")))
                     browse = QPushButton("…")
                     browse.setFixedWidth(34)
-                    from PyQt6.QtCore import Qt as _Qt
                     browse.clicked.connect(
                         lambda _, le=w: _pick_imf(le))
                     box = QHBoxLayout()

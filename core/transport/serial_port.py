@@ -131,8 +131,9 @@ if __name__ == "__main__":
     port = sys.argv[1]
     baud = int(sys.argv[2]) if len(sys.argv) > 2 else 19200
     addr = int(sys.argv[3]) if len(sys.argv) > 3 else 0
+    cmd = sys.argv[4] if len(sys.argv) > 4 else "VER"
 
-    frame = build_command(addr, "VER")
+    frame = build_command(addr, cmd)
     print(f"-> {port} @{baud}: {frame!r}")
     try:
         with SerialTransport(port, baudrate=baud) as t:

@@ -62,12 +62,9 @@ class ProcedureRunner(QObject):
     finished = pyqtSignal()
     stopped = pyqtSignal()
     error = pyqtSignal(str)
-    step_changed = pyqtSignal(int, int, str)
-    finished = pyqtSignal()
-    stopped = pyqtSignal()
-    error = pyqtSignal(str)
     meas_started = pyqtSignal(int, int, str)  # z wątku startu pomiaru
     meas_failed = pyqtSignal(str)  # z wątku startu pomiaru
+    flow_progress = pyqtSignal(dict)
 
     def __init__(self, handles: dict[int, PumpHandle], parent=None):
         super().__init__(parent)
@@ -79,6 +76,10 @@ class ProcedureRunner(QObject):
         # WAIT
         self._timer: QTimer | None = None          # single-shot: koniec WAIT
         self._wait_deadline: float | None = None    # monotonic
+
+        self._flow: dict[int, float] = {}  # pid -> mL w procedurze
+        self._flow_offset: dict[int, float] = {}  # pid -> mL przed startem
+
         # bramki
         self._cond: tuple[ConditionStep, float] | None = None
         self._cond_seq0 = 0
@@ -118,6 +119,8 @@ class ProcedureRunner(QObject):
         self._pos = -1
         self._loop_stack = []
         self._running = True
+        self._flow = {pid: 0.0 for pid in self._handles}
+        self._flow_offset = {pid: None for pid in self._handles}
         self._advance()
         return True
 
@@ -153,18 +156,22 @@ class ProcedureRunner(QObject):
                 return
             step = self._steps[self._pos]
             if isinstance(step, LoopStartStep):
-                self._loop_stack.append([self._pos, step.count])
+                # [start_idx, remaining, total, current]; current=1:
+                # pierwsza iteracja wchodzi ZARAZ po LoopStart
+                self._loop_stack.append(
+                    [self._pos, step.count, step.count, 1])
                 self._emit_progress(step)
                 continue
             if isinstance(step, LoopEndStep):
                 self._emit_progress(step)
                 if not self._loop_stack:
-                    self._fail("pętla bez początku")   # fail-safe
+                    self._fail("pętla bez początku")  # fail-safe
                     return
                 top = self._loop_stack[-1]
                 top[1] -= 1
                 if top[1] > 0:
-                    self._pos = top[0]        # skok za LoopStart
+                    top[3] += 1  # wchodzimy w kolejną iterację
+                    self._pos = top[0]  # skok za LoopStart
                 else:
                     self._loop_stack.pop()
                 continue
@@ -325,6 +332,10 @@ class ProcedureRunner(QObject):
             self._advance()
 
     def _on_pump_status(self, pid: int, st: PumpStatus) -> None:
+        # "Cykl": akumuluj na KAŻDYM statusie (nie tylko dla bramki)
+        if self._running:
+            self._accumulate_flow(pid, st)
+            self.flow_progress.emit(dict(self._flow))
         if self._cond is None or not self._running:
             return
         step, _ = self._cond
@@ -416,8 +427,39 @@ class ProcedureRunner(QObject):
             return 0.0
         return max(0.0, deadline - time.monotonic())
 
+    def _accumulate_flow(self, pid: int, st: PumpStatus) -> None:
+        """Cykl [mL]: suma przepływu w procedurze, odporna na CLD.
+
+        Baseline z pierwszego statusu (offset); delta dokłada się do
+        _flow. Gdy pompa zeruje licznik (CLD/DIA w procedurze),
+        dispensed spada poniżej offsetu — przenosimy baseline (zera
+        NIE odejmujemy: 'przelała' liczy tylko w górę).
+        """
+        if st.dispensed is None or pid not in self._flow:
+            return
+        ml = to_ml(st.dispensed, st.dispensed_unit)
+        off = self._flow_offset.get(pid)
+        if off is None:
+            self._flow_offset[pid] = ml  # baseline z 1. statusu
+            return
+        if ml < off:  # zerowanie na pompie
+            self._flow_offset[pid] = ml  # nowy baseline
+            return
+        self._flow[pid] += ml - off
+        self._flow_offset[pid] = ml
+
     def _emit_progress(self, step) -> None:
-        self.step_changed.emit(self._pos, len(self._steps), describe(step))
+        """Emit statusu kroku z licznikiem pętli [pętla c/t].
+
+        c = bieżąca iteracja WEWNĘTRZNEJ (ostatniej na stosie) pętli,
+        liczona OD WEJŚCIA w iterację (push=1, skok=+1; nie od LoopEnd
+        — to robiło off-by-one 0/1/2 zamiast 1/2/3).
+        """
+        text = describe(step)
+        if self._loop_stack:
+            _, _, total, current = self._loop_stack[-1]
+            text += f" [pętla {current}/{total}]"
+        self.step_changed.emit(self._pos, len(self._steps), text)
 
 
 class _CondRelay(QObject):
