@@ -409,22 +409,30 @@ def test_loop_counter_in_status(handles, wait_for):
     ]
     assert r.run(proc)
     assert wait_for(lambda: fin == [True])
-    starts = [s for _, s in seen if "Start pomp" in s and "[pętla" in s]
-    assert len(starts) == 3                     # 3 iteracje
-    assert any("[pętla 1/3]" in s for s in starts)
-    assert any("[pętla 2/3]" in s for s in starts)
-    assert any("[pętla 3/3]" in s for s in starts)
-    # LoopEnd po ostatniej iteracji: stos pusty -> bez [pętla]
+    starts = [s for _, s in seen
+              if "Start pomp" in s and "[Pętla" in s]
+    assert len(starts) == 3
+    assert any("[Pętla 1/3]" in s for s in starts)
+    assert any("[Pętla 2/3]" in s for s in starts)
+    assert any("[Pętla 3/3]" in s for s in starts)
+
     ends = [s for _, s in seen if "KONIEC PĘTLI" in s]
-    assert ends and "[pętla" not in ends[-1]   # pop po 3. iteracji
+    assert len(ends) == 3
+    assert "[Pętla 1/3]" in ends[0]
+    assert "[Pętla 2/3]" in ends[1]
+    assert "[Pętla 3/3]" in ends[2]
+
+    loop_starts = [s for _, s in seen if "PĘTLA ×3" in s]
+    assert loop_starts and "[Pętla 1/3]" in loop_starts[0]
 
 
 def test_flow_accumulates_despite_clear(handles, wait_for):
     """Cykl [mL]: akumulacja odporna na CLD (baseline przenoszony)."""
     flow_snap: list = []
+    fin: list = []
     r = ProcedureRunner(handles)
     r.flow_progress.connect(lambda f: flow_snap.append(dict(f)))
-    r.finished.connect(lambda: fin.append(True)) if (fin := []) else None
+    r.finished.connect(lambda: fin.append(True))
     r.error.connect(lambda e: None)
     r.stopped.connect(lambda: None)
     h1 = handles[1]

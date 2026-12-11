@@ -20,6 +20,7 @@ from core.pump.base import (
     norm_unit,
 )
 from core.transport.protocol_al1000 import build_command, parse_response
+from core.transport.protocol_al1000_safe import parse_safe_response, build_safe_command, safe_frame_complete
 
 # jednostki GUI <-> kody AL-1000 (manual: RAT, <rate units>)
 UNIT_TO_AL = {"µL/min": "UM", "mL/min": "MM", "µL/h": "UH", "mL/h": "MH"}
@@ -76,8 +77,9 @@ class AL1000Driver(BasePumpDriver):
         return self._safety_timeout if self._safety_timeout \
             else self.DEFAULT_SAFETY_TIMEOUT
 
-    def __init__(self, transport):
+    def __init__(self, transport, safe_mode: bool = False):
         super().__init__(transport)
+        self.safe_mode = safe_mode
         self._direction: str | None = None
         self._diameter: float | None = None
         self._rate: float | None = None
@@ -92,11 +94,24 @@ class AL1000Driver(BasePumpDriver):
     # ------------------------------------------------------------ rdzeń
 
     def _req(self, text: str = ""):
-        """Wymiana ramka→odpowiedź; klasyfikacja błędu/alarmu."""
-        reply = self.transport.request(build_command(self.ADDR, text))
-        if reply is None:
-            raise TimeoutError(f"AL-1000: brak odpowiedzi na {text!r}")
-        resp = parse_response(reply)
+        """Wymiana ramka→odpowiedź; wg self.safe_mode wybiera
+        protokół (Basic | Safe — golden-test gramatyki w
+        core.transport.protocol_al1000_safe)."""
+        if self.safe_mode:
+            frame = build_safe_command(self.ADDR, text)
+            reply = self.transport.request(
+                frame, until=safe_frame_complete)
+            if reply is None:
+                raise TimeoutError(
+                    f"AL-1000[safe]: brak odpowiedzi na {text!r}")
+            resp = parse_safe_response(reply)
+        else:
+            reply = self.transport.request(
+                build_command(self.ADDR, text))
+            if reply is None:
+                raise TimeoutError(
+                    f"AL-1000: brak odpowiedzi na {text!r}")
+            resp = parse_response(reply)
         if resp.is_alarm:
             self._alarm = resp.alarm
             if resp.alarm == "T":
@@ -110,6 +125,8 @@ class AL1000Driver(BasePumpDriver):
         self._alarm = None
         self._last_status = resp.status
         return resp
+
+
 
     def query_version(self) -> str:
         resp = self._req("VER")
@@ -128,15 +145,19 @@ class AL1000Driver(BasePumpDriver):
     def execute(self, op: Op, **kw) -> PumpStatus:
         match op:
             case Op.START:
-                # uzbrój SAF przed biegiem: pompa biegnie => SAF aktywny
-                self._req(f"SAF {self._current_saf()}")
+                # SAF uzbrojony PRZED biegiem (tylko safe_mode —
+                # potwierdzenie alarmów zagramy, więc to legalne):
+                if self.safe_mode:
+                    self._req(f"SAF {self._current_saf()}")
                 resp = self._req("RUN")
             case Op.STOP:
-                self._req("SAF 0")  # rozbrój — świadomy stop
-                self._safety_fault = False  # rozbrojenie czyści safety fault
+                if self.safe_mode:
+                    self._req("SAF 0")
+                    self._safety_fault = False
                 resp = self._req("STP")
             case Op.PURGE:
-                self._req(f"SAF {self._current_saf()}")
+                if self.safe_mode:
+                    self._req(f"SAF {self._current_saf()}")
                 resp = self._req("PUR")
             case Op.SET_RATE:
                 unit = norm_unit(kw.get("unit", "mL/h"))
@@ -167,13 +188,10 @@ class AL1000Driver(BasePumpDriver):
             case Op.POLL:              resp = self._req("DIS")
             case Op.SET_SAFETY_TIMEOUT:
                 secs = int(kw["seconds"])
-                self._safety_timeout = secs
                 lo, hi = self.capabilities.safety_timeout_range
                 if not lo <= secs <= hi:
                     raise PumpCommandError(
                         f"SAF poza zakresem {lo}-{hi}s: {secs}")
-                if secs == 0:
-                    self._safety_fault = False  # rozbrojenie czyści fault
                 resp = self._req(f"SAF {secs}")
             case _:                   raise ValueError(op)
 

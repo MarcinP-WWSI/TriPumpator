@@ -52,6 +52,14 @@
   {
    "optionDest": "bootloader_ignore_signals",
    "value": false
+  },
+  {
+   "optionDest": "hiddenimports",
+   "value": "pyvium"
+  },
+  {
+   "optionDest": "collect_all",
+   "value": "pyvium"
   }
  ],
  "nonPyinstallerOptions": {

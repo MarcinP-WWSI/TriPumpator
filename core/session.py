@@ -78,14 +78,19 @@ class Session(QObject):
         if self._pumps:
             raise RuntimeError("sesja już wystartowana")
 
+        safe_mode = bool(
+            self._settings_value("al1000_safe_mode", False))
+
         for pid, item in enumerate(config, start=1):
             port, model_key = item[0], item[1]
             setup = item[2] if len(item) > 2 else None
             try:
-                handle = self._factory(port, model_key)
+                handle = self._factory(port, model_key,
+                                       safe_mode=safe_mode)
             except Exception:
-                self.shutdown_all()  # posprzątaj pompy już utworzone
+                self.shutdown_all()
                 raise
+
 
             relay = _PumpRelay(pid, self)
             handle.status.connect(relay.on_status)
@@ -130,11 +135,7 @@ class Session(QObject):
         # T4->GUI: alerty safety/awarii do panelu (banner)
         self.safety_alert.connect(self.main_panel.show_safety_alert)
 
-        # SAF: wartość z tripumpator.json -> pompy z safety_timeout
-        safety = self._settings_value("safety_timer", 10)
-        for h in self._pumps.values():
-            if h.capabilities.safety_timeout:
-                h.submit(Op.SET_SAFETY_TIMEOUT, seconds=safety)
+
 
         if (geo := self._stored_geometry("main")) is not None:
             self.main_panel.restoreGeometry(geo)  # zna ramkę, nie dryfuje
@@ -191,6 +192,8 @@ class Session(QObject):
     # --------------------------------------------------- operacje globalne
 
     def start_all(self) -> None:
+        # WYCOFANE SAF: patrz al1000.py — SAF>0 = Safe Mode = parser pada.
+        # Plan A (protocol_al1000_safe) przywróci uzbrajanie tu.
         for h in self._pumps.values():
             h.submit(Op.START)
 

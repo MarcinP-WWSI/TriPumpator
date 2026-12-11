@@ -55,7 +55,7 @@ def make_session(fake_handle_cls):
     """Fabryka: świeże fake'i + licznik lokalny (lekcja A3)."""
     fakes = [fake_handle_cls(), fake_handle_cls()]
     made: list = []
-    return Session(pump_factory=lambda p, k:
+    return Session(pump_factory=lambda p, k, **kw:
                    made.append((p, k)) or fakes[len(made) - 1]), fakes
 
 
@@ -134,8 +134,8 @@ def test_saf_no_submit_for_demo(fake_handle_cls, fake_settings_cls):
     n: list = []
     st = fake_settings_cls()
     st.d["safety_timer"] = 7
-    session = Session(pump_factory=lambda p, k:
-                      n.append(1) or fakes[len(n) - 2])
+    session = Session(pump_factory=lambda p, k, **kw:
+                   n.append(1) or fakes[len(n) - 2])
     session._settings = st
     session.start([(None, DEMO), (None, DEMO)])
     assert all(op != Op.SET_SAFETY_TIMEOUT
@@ -147,8 +147,8 @@ def test_safety_alert_banner(fake_handle_cls, fake_settings_cls):
     fakes = [fake_handle_cls(), fake_handle_cls()]
     n: list = []
     st = fake_settings_cls()
-    session = Session(pump_factory=lambda p, k:
-                      n.append(1) or fakes[len(n) - 2])
+    session = Session(pump_factory=lambda p, k, **kw:
+                   n.append(1) or fakes[len(n) - 2])
     session._settings = st
     session.start([(None, DEMO), (None, DEMO)])
     fakes[0].status.emit(PumpStatus(running=False, safety_fault=True))
@@ -164,8 +164,8 @@ def test_window_positions(fake_handle_cls, fake_settings_cls, qapp):
     def make():
         fakes = [fake_handle_cls(), fake_handle_cls()]
         n: list = []
-        s = Session(pump_factory=lambda p, k:
-                     n.append(1) or fakes[len(n) - 2])
+        s = Session(pump_factory=lambda p, k, **kw:
+                   n.append(1) or fakes[len(n) - 2])
         s._settings = st
         return s
 
@@ -228,3 +228,33 @@ def test_integration_real_threads(wait_for):
 
     session2.shutdown_all()
     assert session2._pumps == {} and session2.main_panel is None
+    
+def test_saf_disabled_until_safe_protocol(fake_handle_cls,
+                                          fake_settings_cls):
+    """WYCOFANE SAF (wykryte na sprzęcie): SAF>0 włącza Safe Mode
+    (CRC) — parser Basic pada. Do czasu protocol_al1000_safe.py:
+    NIC SAF-owego ani przy starcie apki, ani przy start_all."""
+    from core.pump.base import PumpCapabilities
+
+    class SafFakeHandle(fake_handle_cls):
+        capabilities = PumpCapabilities(name="SAF-pump",
+                                        safety_timeout=True)
+
+    fakes = [SafFakeHandle(), SafFakeHandle()]
+    n: list = []
+    s = Session(pump_factory=lambda p, k, **kw:
+                   n.append(1) or fakes[len(n) - 2])
+    st = fake_settings_cls()
+    st.d["safety_timer"] = 12
+    s._settings = st
+
+    s.start([(None, DEMO), (None, DEMO)])
+    s.start_all()
+
+    for fh in fakes:
+        ops = [op for op, _ in fh.ops]
+        assert Op.SET_SAFETY_TIMEOUT not in ops, \
+            f"SAF wycofany — nie może iść ani przy starcie, " \
+            f"ani przy start_all: {fh.ops}"
+        assert Op.START in ops
+

@@ -10,6 +10,7 @@ postęp krok po kroku; zamknięcie okna w biegu -> stop.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from PyQt6.QtCore import pyqtSignal, Qt
@@ -466,7 +467,11 @@ class ProgramatorWindow(QMainWindow):
         self._runner.stop()
 
     def _on_step(self, index: int, total: int, text: str) -> None:
-        self.status_label.setText(f"krok {index + 1}/{total}: {text}")
+        """Wzór: [Pętla c/t] Krok i/n: <opis>[ — ticker]."""
+        m = re.match(r"^(\[Pętla \d+/\d+\] )(.*)$", text)
+        prefix, body = (m.group(1), m.group(2)) if m else ("", text)
+        self.status_label.setText(
+            f"{prefix}Krok {index + 1}/{total}: {body}")
 
     def _on_finished(self) -> None:
         self.status_label.setText("zakończono")

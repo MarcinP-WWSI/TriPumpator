@@ -22,14 +22,15 @@ from core.transport.serial_port import TransportError
 
 
 class FaultyDemo(DemoDriver):
-    """Demo z zaprogramowanymi awariami — do testu polityki błędów."""
-
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
-        self.fault_mode = None    # "timeout"|"timeout3"|"transport"
+        self.fault_mode = None
         self._n = 0
+        self.pause_polls = False          # SAF-test: wstrzymanie wymian
 
     def poll(self):
+        if self.pause_polls:
+            return None
         if self.fault_mode == "timeout":
             self.fault_mode = None
             return None                  # pojedyncza cisza
@@ -150,9 +151,18 @@ def test_clean_shutdown(wh):
 
 
 def test_saf_gap_stats(wh):
-    """SAF: max_gap rośnie między udanymi wymianami (statystyka)."""
+    """SAF: max_gap to MAXIMUM gapów — test wymusza JAWNY gap
+    (wstrzymanie pollowania), nie liczy na akumulację (poll co
+    poll_period daje ~stały gap — max nie rośnie)."""
     assert _wait_for(lambda: len(wh.got_status) >= 2)
     g1 = wh.worker.max_gap_s
-    time.sleep(0.15)
-    assert _wait_for(lambda: wh.worker.max_gap_s > g1)
-    assert wh.worker.max_gap_s > 0.0
+    assert g1 > 0.0                        # już zmierzone (identyfikacja/polle)
+
+    # wymuś gap > obecne maksimum: zatrzymaj wypychanie na chwilę
+    # — worker śpi w _probe/reconnect? Nie: najprościej zablokuj
+    # kolejkę TIMEOUTem? — nie: przerwij poll przez pause w driverze:
+    wh.driver.pause_polls = True          # FakeDriver musi to wspierać
+    time.sleep(0.3)                        # cisza 300 ms > poll_period
+    wh.driver.pause_polls = False
+    assert _wait_for(lambda: wh.worker.max_gap_s > g1, timeout=2.0)
+    assert wh.worker.max_gap_s >= 0.3 - 0.05   # realnie zmierzony gap

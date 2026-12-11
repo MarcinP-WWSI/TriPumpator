@@ -176,6 +176,10 @@ def test_safety_timer(src, fake_settings_cls):
     s10.rows[0].port_cb.setCurrentIndex(1)
     s10._emit()
     assert st.d["safety_timer"] == 20        # zapis przy emit
+    assert s10.safe_mode_chk.isChecked() is False  # default OFF
+    s10.safe_mode_chk.setChecked(True)
+    s10._emit()
+    assert st.d["al1000_safe_mode"] is True
 
 
 def test_json_settings_roundtrip(tmp_path):

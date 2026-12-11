@@ -403,7 +403,7 @@ class ProcedureRunner(QObject):
             self.step_changed.emit(self._pos, len(self._steps), text)
 
     def _status_text(self, step) -> str | None:
-        base = describe(step)
+        base = f"{self._loop_prefix()}{describe(step)}"
         if isinstance(step, CommandStep) and step.cmd is ProcCmd.WAIT:
             left = self._left_of(self._wait_deadline)
             return f"{base} — zostało {left:.0f} s"
@@ -449,17 +449,21 @@ class ProcedureRunner(QObject):
         self._flow_offset[pid] = ml
 
     def _emit_progress(self, step) -> None:
-        """Emit statusu kroku z licznikiem pętli [pętla c/t].
+        """Emit: '[Pętla c/t] <opis>' (prefiks tylko gdy w pętli).
 
-        c = bieżąca iteracja WEWNĘTRZNEJ (ostatniej na stosie) pętli,
-        liczona OD WEJŚCIA w iterację (push=1, skok=+1; nie od LoopEnd
-        — to robiło off-by-one 0/1/2 zamiast 1/2/3).
+        Numerację 'Krok i/n' skleja Programator z (index, total)
+        sygnału — runner jej nie wpycha (wzór UX: [Pętla 3/10]
+        Krok 11/20: opis).
         """
-        text = describe(step)
-        if self._loop_stack:
-            _, _, total, current = self._loop_stack[-1]
-            text += f" [pętla {current}/{total}]"
+        text = f"{self._loop_prefix()}{describe(step)}"
         self.step_changed.emit(self._pos, len(self._steps), text)
+
+    def _loop_prefix(self) -> str:
+        """Prefiks bieżącej (wewnętrznej) pętli: '[Pętla c/t] ' albo ''."""
+        if not self._loop_stack:
+            return ""
+        _, _, total, current = self._loop_stack[-1]
+        return f"[Pętla {current}/{total}] "
 
 
 class _CondRelay(QObject):

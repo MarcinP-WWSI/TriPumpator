@@ -210,20 +210,29 @@ class SelectorWindow(QDialog):
         self._rows_box = QVBoxLayout()
         root.addLayout(self._rows_box)
 
-        # Safety timer (AL-1000: SAF) — globalny dla sesji; zapis do JSON.
-        # Pompa biegnie => SAF uzbrojony (driver); tu tylko wartość.
+        # Safety row: SAF-timer (AL-1000) + globalny toggle Safe Mode
         safety_row = QHBoxLayout()
         safety_row.addWidget(QLabel("Safety timer [s]:"))
         self.safety_spin = QDoubleSpinBox()
         self.safety_spin.setDecimals(0)
-        self.safety_spin.setRange(1, 255)  # SAF: manual
+        self.safety_spin.setRange(1, 255)
         self.safety_spin.setValue(int(
             self._settings.value("safety_timer", 10)))
         self.safety_spin.setToolTip(
-            "Czas bez komunikacji, po którym pompa sama się zatrzymuje\n"
-            "(AL-1000: SAF). Pompa biegnie => SAF uzbrojony automatycznie.\n"
-            "Zbyt mały czas = fałszywe alarmy przy obciążonym porcie.")
+            "Czas bez komunikacji, po którym pompa sama się "
+            "zatrzymuje (AL-1000: SAF).")
         safety_row.addWidget(self.safety_spin)
+
+        self.safe_mode_chk = QCheckBox(
+            "AL-1000 Safe Mode (CRC16)")
+        self.safe_mode_chk.setChecked(bool(
+            self._settings.value("al1000_safe_mode", False)))
+        self.safe_mode_chk.setToolTip(
+            "Safe Mode: ramki CRC16, auto-alarmy, SAF-watchdog.\n"
+            "Pompa sama się zatrzyma przy utracie komunikacji.\n"
+            "Wymaga potwierdzenia alarmu ramką Safe (mówimy w CRC).\n"
+            "Do czasu testów sprzętowych: zalecane OFF.")
+        safety_row.addWidget(self.safe_mode_chk)
         safety_row.addStretch()
         root.addLayout(safety_row)
 
@@ -309,6 +318,7 @@ class SelectorWindow(QDialog):
         self._settings.setValue("rows", [[p, k, s] for p, k, s in cfg])
         safety = int(self.safety_spin.value())
         self._settings.setValue("safety_timer", safety)
+        self._settings.setValue("al1000_safe_mode", self.safe_mode_chk.isChecked())
         self.session_requested.emit(cfg)
         self.accept()
 

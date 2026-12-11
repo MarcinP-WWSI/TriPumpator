@@ -55,10 +55,22 @@ class PumpHandle:
         return self._worker.driver.validate_rate(value, unit)
 
     def close(self) -> None:
-        """Czysty shutdown — wywoływać TYLKO z GUI-wątku (Session)."""
-        self._worker._queue.put((None, {}))          # wyjście z pętli
+        """Czysty shutdown — wołać z GUI-wątku (Session).
+        Zamyka kolejkę, wątek ORAZ transport (port!) — bez tego
+        port zostaje zajęty przez martwy worker (nowa sesja
+        dostaje PermissionError na COM)."""
+        self._worker._queue.put((None, {}))
         self._thread.quit()
         self._thread.wait(2000)
+        # transport: zamknij port (SerialTransport ma close() —
+        # nikt go nie wołał, stąd "porty zajęte" po shutdown sesji)
+        tr = getattr(self._worker.driver, "transport", None)
+        if tr is not None:
+            try:
+                tr.close()
+            except Exception:
+                pass
+
 
     def status_seq(self) -> int:
         """Aktualny licznik emisji workera (odczyt z GUI-wątku, GIL-atomowy)."""
@@ -76,6 +88,8 @@ class PumpHandle:
     def reset_safety_stats(self) -> None:
         """Zeruj statystykę gapa (przed pomiarem obciążeniowym)."""
         self._worker.max_gap_s = 0.0
+
+
 
 class PumpWorker(QObject):
     # statusy i wyniki komend (GUI rysuje z tego)
@@ -147,8 +161,15 @@ class PumpWorker(QObject):
             v = self.driver.query_version()
         except Exception:
             return
+        # SAF-stats: probe ZAMYKA długą ciszę udaną wymianą —
+        # interwał, który zamyka, liczy się do max_gap_s (to jest
+        # dokładnie najgorszy przypadek pod tuning SAF: offline ->
+        # reconnect). Bez tego _last_ok=now resetowałoby zegar i
+        # cisza znikała z pomiaru (wykryte testem saf_gap_stats).
+        now = time.monotonic()
+        self.max_gap_s = max(self.max_gap_s, now - self._last_ok)
         self._link_up = True
-        self._last_ok = time.monotonic()  # SAF: identyfikacja = udana
+        self._last_ok = now
         self._silent = 0
         self.version.emit(v)
         self.online.emit()
@@ -214,17 +235,22 @@ class PumpWorker(QObject):
 
 
 def make_pump(port: str | None, model_key: str,
-              poll_period: float = 0.5) -> PumpHandle:
-    """Fabryka: (port | None, model) -> handle. Wołana z GUI-wątku.
+              poll_period: float = 0.5,
+              safe_mode: bool = False) -> PumpHandle:
+    """Fabryka: (port|None, model) -> handle. Wołana z GUI-wątku.
+
+    safe_mode: protokół komunikacji dla driverów, które go wspierają
+    (AL-1000: ramki CRC16 + auto-alarmy + SAF-watchdog). Driver bez
+    wsparcia (P11, demo) ignoruje flagę. Wołający (Session) czyta
+    toggle z tripumpator.json — fabryka nie rusza plików.
 
     Zwraca handle z wątkiem NIEURUCHOMIONYM — wołający podpina sloty,
-    a potem woła handle.start(). Inaczej jednorazowe emity version/
-    online z _identify trafiają w próżnię.
+    potem woła handle.start() (inaczej _identify trafia w próżnię).
 
-    Reguły fail-fast (zanim cokolwiek wystartuje):
-      - model realny bez portu           -> RuntimeError
-      - demo z portem                    -> RuntimeError (demo nie ma portu)
-      - model realny bez TRANSPORT_CONF  -> RuntimeError
+    Fail-fast (PRZED startem czegokolwiek):
+      - realny model bez portu          -> RuntimeError
+      - demo z portem                   -> RuntimeError
+      - model bez TRANSPORT_CONF        -> RuntimeError
     """
     from core.pump.registry import REGISTRY
     from core.transport.serial_port import SerialTransport
@@ -241,13 +267,16 @@ def make_pump(port: str | None, model_key: str,
         conf = driver_cls.TRANSPORT_CONF
         if not conf:
             raise RuntimeError(
-                f"{model_key}: brak TRANSPORT_CONF — zdefiniuj parametry "
-                f"transportu (baudrate, terminator, ...) w driverze modelu")
+                f"{model_key}: brak TRANSPORT_CONF — zdefiniuj "
+                f"parametry transportu w driverze modelu")
         transport = SerialTransport(port, **conf)
 
-    worker = PumpWorker(driver_cls(transport), poll_period=poll_period)
+    driver = driver_cls(transport)
+    if safe_mode and hasattr(driver, "safe_mode"):
+        driver.safe_mode = True
+
+    worker = PumpWorker(driver, poll_period=poll_period)
     thread = QThread()
     worker.moveToThread(thread)
     thread.started.connect(worker.run)
-    # UWAGA: wątek startuje WOŁAJĄCY (po zasubskrybowaniu) — patrz wyżej
     return PumpHandle(worker, thread)

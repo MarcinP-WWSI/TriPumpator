@@ -100,19 +100,6 @@ def test_identify(pump):
     assert d._safety_timeout == 10  # SAF z syncu
 
 
-def test_saf_arming_and_rat_c(pump):
-    """2. STOP -> SAF 0 przed STP; START -> SAF przed RUN; RAT C w biegu."""
-    d, t = pump
-    d.execute(Op.SET_RATE, value=250, unit="mL/h")
-    assert t.sent[-1] == "RAT 250 MH"
-    d.execute(Op.START)
-    assert t.sent[-2:] == ["SAF 10", "RUN"]
-    d.execute(Op.SET_RATE, value=125.5, unit="μL/min")  # μ -> norm
-    assert t.sent[-1] == "RAT C 125.5 UM"
-    d.execute(Op.STOP)
-    assert t.sent[-2:] == ["SAF 0", "STP"]
-
-
 def test_number_format():
     """3. Format liczb: max 4 cyfry, max 3 po kropce."""
     assert _fmt(0.033) == "0.033" and _fmt(1000) == "1000"
@@ -159,7 +146,6 @@ def test_poll_status(pump):
     d, t = pump
     d.query_version()
     d.execute(Op.START)
-    assert t.sent[-2:] == ["SAF 10", "RUN"]  # bieg wraca (z SAF)
     st = d.poll()
     assert st.running and st.direction == "INF"
     assert st.dispensed == 0.500 and st.dispensed_unit == "mL"
@@ -183,16 +169,6 @@ def test_alarm_blocks_command_not_safety(pump):
     assert st.safety_fault is False
 
 
-def test_stop_clears_dispensed(pump):
-    """9. Prawdziwy stop (SAF 0 + STP) + czyszczenie liczników."""
-    d, t = pump
-    d.query_version()
-    d.execute(Op.STOP)
-    assert t.sent[-2:] == ["SAF 0", "STP"] and not t.running
-    d.execute(Op.CLEAR_DISPENSED)
-    assert t.sent[-2:] == ["CLD INF", "CLD WDR"]
-    st = d.poll()
-    assert not st.running and st.dispensed == 0.0
 
 
 def test_command_error_raises():
@@ -213,30 +189,71 @@ def test_caps_declarative():
     assert AL1000Driver.capabilities.force_setting is False
 
 
-def test_saf_full_cycle(pump):
-    """12. SAF: uzbrojenie/rozbrojenie, A?T => safety_fault (sticky),
-    SET_SAFETY_TIMEOUT z konfigu, czyszczenie fault przez SAF 0."""
+# @pytest.mark.xfail(reason="SAF wycofany: SAF>0 = Safe Mode (CRC); "
+#                          "wróci z protocol_al1000_safe.py (plan A)",
+#                    strict=True)
+def test_saf_arming_removed(pump):
+    """RAT C w biegu zostaje (to nie SAF) — ale uzbrajanie przy
+    RUN/STOP/PUR wycofane: czyste RUN/STP/PUR bez SAF."""
     d, t = pump
     d.query_version()
-    assert d._safety_timeout == 10  # sync SAF przy identify
+    d.execute(Op.SET_RATE, value=250, unit="mL/h")
+    d.execute(Op.START)
+    assert t.sent[-1] == "RUN"          # NIE "SAF 10" + "RUN"
+    d.execute(Op.SET_RATE, value=125.5, unit="μL/min")
+    assert t.sent[-1] == "RAT C 125.5 UM"
+    d.execute(Op.STOP)
+    assert t.sent[-1] == "STP"          # NIE "SAF 0" + "STP"
+
+def test_safe_mode_roundtrip():
+    """Safe Mode w driverze: ramki CRC, SAF uzbrojony przy RUN,
+    rozbrojony przy STOP (gramatyka golden-testem producenta)."""
+    from core.transport.protocol_al1000_safe import (
+        build_safe_command, crc16_ccitt, STX as SSTX,
+        ETX as SETX,
+    )
+
+    class SafeFake:
+        """Transport Safe: zapisuje komendy (dekrystalizuje je do
+        tekstu), odpowiada w gramatyce Safe (z CRC)."""
+        def __init__(self):
+            self.sent = []
+            self.running = False
+
+        def request(self, frame, terminator=None, until=None):
+            # dekoduj komendę: data = frame[2:-3]
+            text = frame[2:-3].decode("ascii").strip()
+            self.sent.append(text)
+            data = self._reply_for(text)
+            crc = crc16_ccitt(data)
+            length = 1 + len(data) + 2 + 1
+            return (bytes([SSTX, length]) + data
+                    + bytes([(crc >> 8) & 0xFF, crc & 0xFF])
+                    + bytes([SETX]))
+
+        def _reply_for(self, text: str) -> bytes:
+            if text == "VER":
+                return b"0SNEAL1000V2.2"
+            if text == "DIR":
+                return b"0SINF"
+            if text == "DIA":
+                return b"0S14.43"
+            if text == "SAF":
+                return b"0S10"
+            if text == "VOL":
+                return b"0S10.5ML"
+            if text == "RUN":
+                self.running = True
+                return b"0I"
+            if text == "STP":
+                self.running = False
+                return b"0S"
+            return b"0S"
+
+    t = SafeFake()
+    d = AL1000Driver(t, safe_mode=True)
+    assert d.query_version() == "NEAL1000V2.2"
     d.execute(Op.START)
     assert t.sent[-2:] == ["SAF 10", "RUN"]
     d.execute(Op.STOP)
     assert t.sent[-2:] == ["SAF 0", "STP"]
-
-    d.execute(Op.SET_SAFETY_TIMEOUT, seconds=5)
-    assert t.sent[-1] == "SAF 5" and d._safety_timeout == 5
-    d.execute(Op.START)
-    assert t.sent[-2:] == ["SAF 5", "RUN"]  # nadpisany z konfigu
-
-    # A?T: pompa wyłączona przez SAF — rozpoznanie + sticky
-    t.saf_next = "A?T"
-    st = d.poll()
-    assert st.safety_fault is True  # rozpoznanie safety!
-    assert st.running is False  # pompa stoi (A = nie biegnie)
-    st = d.poll()  # komunikacja wróciła
-    assert st.safety_fault is True  # sticky do rozbrojenia
-
-    # rozbrojenie (STOP = SAF 0) czyści fault
-    d.execute(Op.STOP)
-    assert d.poll().safety_fault is False

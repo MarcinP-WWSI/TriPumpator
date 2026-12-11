@@ -86,6 +86,10 @@ class MainPanel(QMainWindow):
         self.safety_banner.hide()  # pusty start (wiersz rezerwowany)
         root.addWidget(self.safety_banner)
 
+        self.clear_failure_btn = QPushButton("✓ Kontynuuj")
+        self.clear_failure_btn.clicked.connect(self.clear_failure)
+        self.clear_failure_btn.hide()  # pokazuje się przy awarii
+
         self.table = QTableWidget(0, len(_COLS))
         self.table.setHorizontalHeaderLabels(_COLS)
         self.table.verticalHeader().setVisible(False)
@@ -199,3 +203,9 @@ class MainPanel(QMainWindow):
         """
         self.raise_tools.emit()
         super().mousePressEvent(event)
+
+    def clear_failure(self) -> None:
+        """Kasuj stan awarii (T2) — pozwól na restart procedury."""
+        self._handling_failure = False
+        # (opcjonalnie: emit sygnału do GUI — banner znika)
+        self.safety_cleared.emit()
