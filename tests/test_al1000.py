@@ -67,6 +67,9 @@ class FakeTransport:
             self.running = True
             return r(status="I")
         if cmd == "STP":
+            if not self.running:
+                # prawdziwy AL-1000: STP na stojącej pompie -> ?NA
+                return (bytes([STX]) + b"0S?NA" + bytes([ETX]))
             self.running = False
             return r(status="S")
         if cmd.startswith("SAF"):
@@ -257,3 +260,17 @@ def test_safe_mode_roundtrip():
     assert t.sent[-2:] == ["SAF 10", "RUN"]
     d.execute(Op.STOP)
     assert t.sent[-2:] == ["SAF 0", "STP"]
+
+def test_stop_idempotent(pump):
+    """STP na pompie, która już nie biegnie -> [NA] zjedzone;
+    STOP zwraca potwierdzony status DIS, bez AWARII."""
+    d, t = pump
+    d.query_version()
+    t.running = False            # pompa nigdy nie ruszyła / target T
+    st = d.execute(Op.STOP)
+    assert st.running is False
+    assert t.sent[-2:] == ["STP", "DIS"]
+    # a na biegnącej pompie STP nadal zatrzymuje po staremu:
+    t.running = True
+    st = d.execute(Op.STOP)
+    assert st.running is False and t.sent[-1] == "STP"

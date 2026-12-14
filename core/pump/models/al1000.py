@@ -93,10 +93,15 @@ class AL1000Driver(BasePumpDriver):
 
     # ------------------------------------------------------------ rdzeń
 
-    def _req(self, text: str = ""):
+    def _req(self, text: str = "", tolerate_errors: tuple = ()):
         """Wymiana ramka→odpowiedź; wg self.safe_mode wybiera
         protokół (Basic | Safe — golden-test gramatyki w
-        core.transport.protocol_al1000_safe)."""
+        core.transport.protocol_al1000_safe).
+
+        tolerate_errors: kody błędów pompy, które NIE mają rzucać
+        PumpCommandError — odpowiedź wraca do wołającego z
+        is_error=True, żeby mógł zareagować (patrz Op.STOP: [NA]).
+        """
         if self.safe_mode:
             frame = build_safe_command(self.ADDR, text)
             reply = self.transport.request(
@@ -119,6 +124,8 @@ class AL1000Driver(BasePumpDriver):
             return resp
         if resp.is_error:
             code = resp.error or "?"
+            if code in tolerate_errors:
+                return resp
             raise PumpCommandError(
                 f"{text!r}: [{code}] "
                 f"{resp.error_text or 'komenda odrzucona'}")
@@ -154,7 +161,21 @@ class AL1000Driver(BasePumpDriver):
                 if self.safe_mode:
                     self._req("SAF 0")
                     self._safety_fault = False
-                resp = self._req("STP")
+                # STOP idempotentny: [NA] = "STP niedostępny w tym
+                # stanie" — pompa już nie biegnie (S: nigdy nie ruszyła,
+                # T: target osiągnięty, albo ktoś wcześniejszy zatrzymał).
+                # To nie jest awaria — potwierdzamy stan DIS-em.
+                resp = self._req("STP", tolerate_errors=("NA",))
+                if resp.is_error:
+                    chk = self._req("DIS")
+                    if chk.is_alarm:
+                        resp = chk  # alarm ważniejszy niż [NA]
+                    elif chk.status in ("I", "W"):
+                        raise PumpCommandError(
+                            "'STP': [NA], ale pompa nadal biegnie "
+                            f"(status {chk.status!r})")
+                    else:
+                        resp = chk  # pompa stoi — cel osiągnięty
             case Op.PURGE:
                 if self.safe_mode:
                     self._req(f"SAF {self._current_saf()}")

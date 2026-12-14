@@ -233,6 +233,21 @@ class SelectorWindow(QDialog):
             "Wymaga potwierdzenia alarmu ramką Safe (mówimy w CRC).\n"
             "Do czasu testów sprzętowych: zalecane OFF.")
         safety_row.addWidget(self.safe_mode_chk)
+
+        safety_row.addWidget(QLabel("Odświeżanie [s]:"))
+        self.poll_spin = QDoubleSpinBox()
+        self.poll_spin.setDecimals(2)
+        self.poll_spin.setRange(0.1, 2.0)
+        self.poll_spin.setSingleStep(0.05)
+        self.poll_spin.setSuffix(" s")
+        self.poll_spin.setValue(float(
+            self._settings.value("poll_period", 0.25)))
+        self.poll_spin.setToolTip(
+            "Okres POLL-owania pomp: jak często panele dostają\n"
+            "świeży status/dozowanie. Mniejsze = żywiej, częstszy\n"
+            "ruch na porcie. 0.25 s = zalecane dla 19200 baud.")
+        safety_row.addWidget(self.poll_spin)
+
         safety_row.addStretch()
         root.addLayout(safety_row)
 
@@ -318,6 +333,8 @@ class SelectorWindow(QDialog):
         self._settings.setValue("rows", [[p, k, s] for p, k, s in cfg])
         safety = int(self.safety_spin.value())
         self._settings.setValue("safety_timer", safety)
+        self._settings.setValue(
+            "poll_period", float(self.poll_spin.value()))
         self._settings.setValue("al1000_safe_mode", self.safe_mode_chk.isChecked())
         self.session_requested.emit(cfg)
         self.accept()

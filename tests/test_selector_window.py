@@ -195,3 +195,13 @@ def test_json_settings_roundtrip(tmp_path):
     (tmp_path / "broken.json").write_text("{nie", "utf-8")
     assert (JsonSettings(tmp_path / "broken.json")
             .value("x")) is None
+
+def test_poll_period_setting(src, fake_settings_cls):
+    st = fake_settings_cls()
+    st.d["poll_period"] = 0.25
+    s = make(src, st, [])
+    assert abs(s.poll_spin.value() - 0.25) < 1e-9
+    s.poll_spin.setValue(0.1)
+    s.rows[0].port_cb.setCurrentIndex(1)
+    s._emit()
+    assert st.d["poll_period"] == 0.1

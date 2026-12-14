@@ -258,3 +258,16 @@ def test_saf_disabled_until_safe_protocol(fake_handle_cls,
             f"ani przy start_all: {fh.ops}"
         assert Op.START in ops
 
+def test_poll_period_passed_to_factory(fake_handle_cls,
+                                       fake_settings_cls):
+    """poll_period czytany z settings i przekazywany fabryce."""
+    st = fake_settings_cls()
+    st.d["poll_period"] = 0.2
+    kw_seen: list = []
+    fakes = iter([fake_handle_cls(), fake_handle_cls()])
+    session = Session(pump_factory=lambda p, k, **kw:
+                     kw_seen.append(kw) or next(fakes))
+    session._settings = st
+    session.start([(None, DEMO), (None, DEMO)])
+    assert len(kw_seen) == 2
+    assert all(kw.get("poll_period") == 0.2 for kw in kw_seen)

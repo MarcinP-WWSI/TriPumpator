@@ -106,3 +106,26 @@ def test_close_emits_end(m):
     m.set_pumps([(1, "a")])
     m.close()
     assert events == ["end"]
+
+def test_command_response_keeps_cells(m):
+    """Status z odpowiedzi na komendę (dispensed=None) NIE czyści
+    znanej wartości — miganie przy STOP-ach kończących dozowanie."""
+    m.set_pumps([(1, "a")])
+    m.update_pump(1, PumpStatus(running=True, dispensed=12.456,
+                                dispensed_unit="µL"))
+    # STOP w procedurze: odpowiedź bez dispensed
+    m.update_pump(1, PumpStatus(running=False))
+    assert m.table.item(0, 6).text() == "12.456 µL"
+    # wartość zmienia dopiero POLL z nową objętością
+    m.update_pump(1, PumpStatus(running=False, dispensed=15.678,
+                                dispensed_unit="µL"))
+    assert m.table.item(0, 6).text() == "15.678 µL"
+
+
+def test_set_cell_reuses_item(m):
+    """_set_cell nie odtwarza itemu: ten sam obiekt, brak repaintu."""
+    m.set_pumps([(1, "a")])
+    m.update_pump(1, PumpStatus(running=True))
+    first = m.table.item(0, 3)
+    m.update_pump(1, PumpStatus(running=True))     # bez zmiany tekstu
+    assert m.table.item(0, 3) is first

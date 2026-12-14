@@ -80,12 +80,15 @@ class Session(QObject):
 
         safe_mode = bool(
             self._settings_value("al1000_safe_mode", False))
+        poll_period = float(
+            self._settings_value("poll_period", 0.25))
 
         for pid, item in enumerate(config, start=1):
             port, model_key = item[0], item[1]
             setup = item[2] if len(item) > 2 else None
             try:
                 handle = self._factory(port, model_key,
+                                       poll_period=poll_period,
                                        safe_mode=safe_mode)
             except Exception:
                 self.shutdown_all()

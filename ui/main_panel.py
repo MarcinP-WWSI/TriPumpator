@@ -126,19 +126,33 @@ class MainPanel(QMainWindow):
         self._initializedSize = True
 
     def update_pump(self, pump_id: int, st: PumpStatus) -> None:
-        """Status pompy -> wiersz. Nieznane id: ignorowane."""
+        """Status pompy -> wiersz. Nieznane id: ignorowane.
+
+        Pola z None = status z odpowiedzi na KOMENDĘ (nie POLL): pompa
+        nie raportuje wtedy m.in. dozowania (AL-1000: tylko DIS;
+        P11: tylko status). Kasowanie znanej wartości dawało miganie
+        '12,456 µL -> puste -> 15,678 µL' przy STOP-ach kończących
+        dozowanie — None ZOSTAWIA komórkę w spokoju do POLL-a.
+
+        Alarm to WYJĄTEK: żaden driver nie zostawia go "nieznanego"
+        (AL-1000: każda odpowiedź niesie stan alarmu; P11: cache
+        stall-a) — None = brak alarmu. Piszemy ALWAYS: gdyby był
+        warunkowy, wygasły alarm wisiałby w komórce po staremu.
+        Bez obawy o repaint: _set_cell nie rusza itemu przy
+        niezmienionym tekście.
+        """
         if (row := self._rows.get(pump_id)) is None:
             return
-        state = "pracuje" if st.running else \
-                ("stop" if st.running is False else "—")
-        self._set_cell(row, 3, state)
-        self._set_cell(row, 4, st.direction or "—")
-        self._set_cell(row, 5,
-                       f"{st.rate:.3f} {st.rate_unit}"
-                       if st.rate is not None else "—")
-        self._set_cell(row, 6,
-                       fmt_dispensed(st.dispensed, st.dispensed_unit)
-                       if st.dispensed is not None else "—")
+        if st.running is not None:
+            self._set_cell(row, 3,
+                           "pracuje" if st.running else "stop")
+        if st.direction is not None:
+            self._set_cell(row, 4, st.direction)
+        if st.rate is not None:
+            self._set_cell(row, 5, f"{st.rate:.3f} {st.rate_unit}")
+        if st.dispensed is not None:
+            self._set_cell(row, 6,
+                           fmt_dispensed(st.dispensed, st.dispensed_unit))
         self._set_cell(row, 7, st.alarm or "")
 
     def set_link(self, pump_id: int, online: bool) -> None:
@@ -159,7 +173,16 @@ class MainPanel(QMainWindow):
     # --------------------------------------------------------- pomocnicze
 
     def _set_cell(self, row: int, col: int, text: str) -> None:
-        self.table.setItem(row, col, QTableWidgetItem(text))
+        """Aktualizuj komórkę BEZ przebudowy: istniejący item dostaje
+        tylko setText. Nowy QTableWidgetItem w setItem to usuń+wstaw
+        = pełny repaint — widoczne jako mignięcie przy polling co 0,5s.
+        Niezmieniony tekst nie dotyka itemu wcale (zero repaintu).
+        """
+        item = self.table.item(row, col)
+        if item is None:
+            self.table.setItem(row, col, QTableWidgetItem(text))
+        elif item.text() != text:
+            item.setText(text)
 
     def _refresh_online(self) -> None:
         n = sum(1 for v in self._links.values() if v)

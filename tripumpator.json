@@ -1,70 +1,36 @@
 {
   "rows": [
     [
-      "COM9",
-      "Harvard Pump 11 Elite",
+      null,
+      "Pompa demo (symulator)",
       {
-        "diameter": 10.0,
+        "diameter": 25.0,
         "force": 50.0
       }
     ],
     [
-      "COM7",
-      "WPI AL-1000",
+      null,
+      "Pompa demo (symulator)",
       {
-        "diameter": 10.0
+        "diameter": 25.0,
+        "force": 50.0
       }
     ],
     [
-      "COM8",
-      "WPI AL-1000",
+      null,
+      "Pompa demo (symulator)",
       {
-        "diameter": 10.0
+        "diameter": 25.0,
+        "force": 50.0
       }
     ]
   ],
-  "pump_settings_collapsed": false,
   "safety_timer": 10,
-  "window_pos": {
-    "2": [
-      318,
-      12
-    ],
-    "1": [
-      12,
-      20
-    ],
-    "programator": [
-      937,
-      -16,
-      586,
-      753
-    ],
-    "3": [
-      36,
-      404
-    ],
-    "pump2": [
-      329,
-      32
-    ],
-    "main": [
-      4,
-      596
-    ],
-    "pump1": [
-      18,
-      36
-    ],
-    "pump3": [
-      636,
-      49
-    ]
-  },
-  "pump1_geometry": "AdnQywADAAAAAAAHAAAARAAAARgAAAGJAAAABwAAAGIAAAEYAAABiQAAAAAAAAAABgAAAAAHAAAAYgAAARgAAAGJ",
-  "pump2_geometry": "AdnQywADAAAAAAEkAAAARwAAAjgAAAF2AAABJAAAAGUAAAI4AAABdgAAAAAAAAAABgAAAAEkAAAAZQAAAjgAAAF2",
-  "pump3_geometry": "AdnQywADAAAAAAI/AAAARwAAA1MAAAF2AAACPwAAAGUAAANTAAABdgAAAAAAAAAABgAAAAI/AAAAZQAAA1MAAAF2",
-  "programator_geometry": "AdnQywADAAAAAANcAAAASAAABd4AAAMjAAADXAAAAGYAAAXeAAADIwAAAAAAAAAABgAAAANcAAAAZgAABd4AAAMj",
-  "main_geometry": "AdnQywADAAAAAAAVAAACVgAAA0wAAAMdAAAAFQAAAnQAAANMAAADHQAAAAAAAAAABgAAAAAVAAACdAAAA0wAAAMd",
-  "al1000_safe_mode": false
+  "poll_period": 0.25,
+  "al1000_safe_mode": false,
+  "pump1_geometry": "AdnQywADAAAAAAATAAAAEwAAAScAAAFYAAAAEwAAADEAAAEnAAABWAAAAAAAAAAABgAAAAATAAAAMQAAAScAAAFY",
+  "pump2_geometry": "AdnQywADAAAAAAEzAAAAFgAAAkcAAAFbAAABMwAAADQAAAJHAAABWwAAAAAAAAAABgAAAAEzAAAANAAAAkcAAAFb",
+  "pump3_geometry": "AdnQywADAAAAAAJRAAAAFgAAA2UAAAFbAAACUQAAADQAAANlAAABWwAAAAAAAAAABgAAAAJRAAAANAAAA2UAAAFb",
+  "main_geometry": "AdnQywADAAAAAAASAAACWAAAA0kAAAMfAAAAEgAAAnYAAANJAAADHwAAAAAAAAAABgAAAAASAAACdgAAA0kAAAMf",
+  "programator_geometry": "AdnQywADAAAAAANyAAAAEAAABd8AAAMFAAADcgAAAC4AAAXfAAADBQAAAAAAAAAABgAAAANyAAAALgAABd8AAAMF"
 }
