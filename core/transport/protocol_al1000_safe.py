@@ -1,22 +1,18 @@
-"""Protokół RS-232 WPI AL-1000 — SAFE MODE (manual, str. 31–33).
+"""Protokół RS-232 WPI AL-1000 — SAFE MODE.
 
-Ramka: STX <length> <data> <CRC16-hi> <CRC16-lo> ETX
-  - <length>: liczba bajtów PAKIETU po STX, WLĄCZNIEJ z tym bajtem
-    (manual: "including this byte") — wg wektora SAF0 z manuala.
-  - <CRC16>: CCITT-16 liczone po <length> + <data> (weryfikowane
-    wektorem 02 08 'SAF0' 55 43 03 z manuala — patrz testy).
-  - <data>: identyczna semantyka jak Basic (<adres><komenda>).
+Format ramki:
+    STX <length> <data> <CRC16-hi> <CRC16-lo> ETX
 
-Różnice Safe vs Basic (manual):
-  - auto-alarmy: pompa spontanicznie wysyła ramkę alarmową (status A);
-  - alarm wymaga potwierdzenia POPRAWNĄ ramką Safe (CRC musi zagrać!);
-  - timeout komunikacji: brak poprawnej ramki przez SAF-n sekund
-    => pompa sama się zatrzymuje i alarmuje.
+`length` liczy bajty od pola length do ETX włącznie (bez STX).
+CRC-16/CCITT (poly=0x1021, init=0x0000, MSB-first) jest liczone
+wyłącznie z pola `data`, zgodnie z wektorem z instrukcji:
+    02 08 53 41 46 30 55 43 03  ("SAF0")
 
-Kontrakt:
-    build_safe_command(address, command) -> bytes
-    parse_safe_response(frame) -> SafeResponse (status/data/alarm)
-    is_valid_frame(frame) -> bool        (CRC check)
+Odpowiedź pompy ma postać:
+    <adres><status>[<data>]
+
+Adres w odpowiedzi jest wymagany; adres w komendzie może być pominięty
+dla pompy o adresie 0.
 """
 
 from __future__ import annotations
@@ -25,22 +21,21 @@ from dataclasses import dataclass
 
 STX = 0x02
 ETX = 0x03
-
 ADDRESS_MAX = 99
+MIN_SAFE_LENGTH = 4  # length + CRC16(2) + ETX; data może być puste
 
-# statusy i alarmy — te same tabele co Basic (współdzielone)
-from core.transport.protocol_al1000 import (
-    ALARMS, COMMAND_ERRORS, STATUS,
-)
+
+from core.transport.protocol_al1000 import ALARMS, COMMAND_ERRORS, STATUS
 
 
 class AL1000SafeError(Exception):
-    """Ramka Safe niezgodna (zły CRC / length / struktura)."""
+    """Ramka lub dane protokołu Safe Mode są niepoprawne."""
 
 
 @dataclass(frozen=True)
 class SafeResponse:
-    """Sparsowana odpowiedź Safe (semantyka jak AL1000Response)."""
+    """Sparsowana odpowiedź pompy w Safe Mode."""
+
     address: int
     status: str
     data: str
@@ -59,14 +54,16 @@ class SafeResponse:
     def status_text(self) -> str:
         if self.is_alarm:
             return f"ALARM: {ALARMS.get(self.alarm, self.alarm)}"
-        return STATUS[self.status]
+        return STATUS.get(self.status, self.status)
 
-
-# ------------------------------------------------------------ CRC16-CCITT
 
 def crc16_ccitt(data: bytes, initial: int = 0x0000) -> int:
-    """CRC16-CCITT, init=0x0000 — zweryfikowane wektorem manuala:
-    crc16(b"SAF0") == 0x5543. Wielomian 0x1021, MSB-first."""
+    """CRC-16/CCITT, poly=0x1021, init domyślnie 0x0000."""
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise TypeError("data musi być typu bytes-like")
+    if not 0 <= initial <= 0xFFFF:
+        raise ValueError("initial musi mieścić się w zakresie 0..65535")
+
     crc = initial
     for byte in data:
         crc ^= byte << 8
@@ -79,140 +76,231 @@ def crc16_ccitt(data: bytes, initial: int = 0x0000) -> int:
 
 # ------------------------------------------------------------ budowa ramek
 
-def build_safe_command(address: int, command: str = "",
-                       with_address: bool = False) -> bytes:
-    """Ramka komendy Safe: STX <len> <data> <CRC hi> <CRC lo> ETX.
+def build_safe_command(
+    address: int,
+    command: str = "",
+    with_address: bool | None = None,
+) -> bytes:
+    """Buduje pojedynczą ramkę Safe Mode.
 
-    <data>: <adres><komenda> gdy with_address (adres != 0 w sieci),
-    inaczej sam tekst komendy (adres 0 — domyślny; wg wektora
-    manuala SAF0). <length>: bajty od length do ETX WŁĄCZNIE
-    (length+data+CRC+ETX). <CRC>: po <data> tylko, hi-lo, init=0.
+    Domyślnie dodaje adres tylko dla adresów niezerowych. Można jawnie
+    wymusić adres 0 przez `with_address=True`.
     """
+    if isinstance(address, bool) or not isinstance(address, int):
+        raise AL1000SafeError("Adres musi być liczbą całkowitą")
     if not 0 <= address <= ADDRESS_MAX:
-        raise AL1000SafeError(
-            f"adres poza zakresem 0..{ADDRESS_MAX}: {address}")
+        raise AL1000SafeError(f"Nieprawidłowy adres: {address!r}")
+    if not isinstance(command, str):
+        raise AL1000SafeError("Komenda musi być tekstem")
+    if with_address is not None and not isinstance(with_address, bool):
+        raise AL1000SafeError("with_address musi być bool albo None")
+
     cmd = command.strip().upper()
+    if any(ord(ch) < 0x20 or ord(ch) > 0x7E for ch in cmd):
+        raise AL1000SafeError("Komenda zawiera niedozwolone znaki")
+
+    if with_address is None:
+        with_address = address != 0
+    if not with_address and address != 0:
+        raise AL1000SafeError("Nie można pominąć niezerowego adresu")
+
+    payload_text = f"{address}{cmd}" if with_address else cmd
     try:
-        payload = (f"{address}{cmd}" if with_address
-                   else cmd).encode("ascii")
-    except UnicodeEncodeError as e:
-        raise AL1000SafeError(
-            f"komenda zawiera znaki spoza ASCII: {command!r}") from e
+        payload = payload_text.encode("ascii")
+    except UnicodeEncodeError as exc:
+        raise AL1000SafeError("Komenda musi zawierać wyłącznie ASCII") from exc
+
+    length = 1 + len(payload) + 2 + 1
+    if length > 0xFF:
+        raise AL1000SafeError("Ramka jest zbyt długa (pole length ma 1 bajt)")
 
     crc = crc16_ccitt(payload)
-    length = 1 + len(payload) + 2 + 1          # +1: ETX wchodz do length
-    body = bytes([length]) + payload
-    return (bytes([STX]) + body
-            + bytes([(crc >> 8) & 0xFF, crc & 0xFF])
-            + bytes([ETX]))
+    return bytes((STX, length)) + payload + crc.to_bytes(2, "big") + bytes((ETX,))
+
+
+def validate_frame(frame: bytes) -> tuple[bool, str]:
+    """Sprawdza strukturę, długość, ETX i CRC pojedynczej ramki."""
+    if not isinstance(frame, (bytes, bytearray, memoryview)):
+        return False, "ramka musi być typu bytes-like"
+    frame = bytes(frame)
+
+    if len(frame) < 2:
+        return False, "ramka jest za krótka"
+    if frame[0] != STX:
+        return False, "brak bajtu STX"
+    if len(frame) < 1 + MIN_SAFE_LENGTH:
+        return False, "ramka jest za krótka"
+    if frame[-1] != ETX:
+        return False, "brak bajtu ETX"
+
+    length = frame[1]
+    if length < MIN_SAFE_LENGTH:
+        return False, f"nieprawidłowe pole length: {length}"
+    if length != len(frame) - 1:
+        return False, (
+            f"length {length} != liczba bajtów po STX ({len(frame) - 1})"
+        )
+
+    payload = frame[2:-3]
+    if len(payload) != length - MIN_SAFE_LENGTH:
+        return False, "pole length nie zgadza się z długością data"
+
+    crc_received = int.from_bytes(frame[-3:-1], "big")
+    crc_calculated = crc16_ccitt(payload)
+    if crc_received != crc_calculated:
+        return False, (
+            f"błędne CRC: odebrano {crc_received:04x}, "
+            f"obliczono {crc_calculated:04x}"
+        )
+    return True, ""
+
+
+def is_valid_frame(frame: bytes) -> bool:
+    """Zgodność wsteczna: zwraca wyłącznie informację o poprawności ramki."""
+    return validate_frame(frame)[0]
 
 
 def parse_safe_response(frame: bytes) -> SafeResponse:
+    """Waliduje i parsuje odpowiedź: <adres><status>[<data>]."""
     ok, reason = validate_frame(frame)
     if not ok:
         raise AL1000SafeError(reason)
 
-    text = frame[2:-3].decode("ascii", errors="replace")
+    payload = bytes(frame)[2:-3]
+    try:
+        text = payload.decode("ascii")
+    except UnicodeDecodeError as exc:
+        raise AL1000SafeError("Odpowiedź zawiera bajty spoza ASCII") from exc
 
-    # <data> => [<adres>]<status>[<data>] — adres OPCJONALNY
-    i = 0
-    while i < 2 and i < len(text) and text[i].isdigit():
-        i += 1
-    if i == 0:
-        address, status, data = 0, text[0], text[1:]     # bez prefiksu
-    elif i >= len(text):
-        raise AL1000SafeError(f"sam adres, brak statusu: {text!r}")
-    else:
-        address, status, data = int(text[:i]), text[i], text[i + 1:]
+    if len(text) < 2:
+        raise AL1000SafeError("Odpowiedź musi zawierać adres i status")
+
+    # Adres ma 1–2 cyfry; odpowiedź bez adresu jest niepoprawna.
+    address_len = 0
+    while address_len < min(2, len(text)) and text[address_len].isdigit():
+        address_len += 1
+    if address_len == 0:
+        raise AL1000SafeError(f"Brak adresu w odpowiedzi: {text!r}")
+    if address_len >= len(text):
+        raise AL1000SafeError(f"Brak statusu po adresie: {text!r}")
+
+    address = int(text[:address_len])
+    if address > ADDRESS_MAX:
+        raise AL1000SafeError(f"Adres poza zakresem 0..{ADDRESS_MAX}: {address}")
+    status = text[address_len]
+    data = text[address_len + 1:]
 
     alarm = None
     error = None
     if status == "A":
-        raw = data[1:] if data.startswith("?") else data
-        alarm = raw[:1] or "?"
+        # Format alarmu opisany w protokole: A? + kod alarmu.
+        alarm_data = data[1:] if data.startswith("?") else data
+        if not alarm_data:
+            raise AL1000SafeError("Odpowiedź alarmowa nie zawiera kodu alarmu")
+        alarm = alarm_data[0]
     elif status not in STATUS:
-        raise AL1000SafeError(f"nieznany status: {text!r}")
+        raise AL1000SafeError(f"Nieznany status {status!r} w odpowiedzi {text!r}")
     elif data.startswith("?"):
-        error = data[1:].strip()
+        error_code = data[1:].strip()
+        error = COMMAND_ERRORS.get(error_code, error_code) if error_code else "?"
 
     return SafeResponse(address, status, data, alarm, error)
 
 
-def validate_frame(frame: bytes) -> tuple[bool, str]:
-    """Walidacja: STX/length/CRC/ETX (length do ETX włącznie)."""
-    if len(frame) < 6 or frame[0] != STX or frame[-1] != ETX:
-        return False, f"zła ramka: {frame!r}"
-    length = frame[1]
-    if length != len(frame) - 1:             # STX wyjęty, ETX wliczony
-        return False, (f"length {length} != bajtów pakietu "
-                       f"{len(frame) - 1}")
-    payload = frame[2:-3]                     # samo <data> (bez CRC/ETX)
-    if len(payload) != length - 4:            # length-data-CRC-ETX=4
-        return False, "length niezgodny z data"
-    crc_rx = (frame[-3] << 8) | frame[-2]
-    crc_calc = crc16_ccitt(payload)
-    if crc_rx != crc_calc:
-        return False, f"CRC: rx {crc_rx:04x} != calc {crc_calc:04x}"
-    return True, ""
+def safe_frame_complete(buffer: bytes) -> bool:
+    """Czy bufor zaczyna się od kompletnej ramki (dopuszcza dalsze bajty).
 
-def safe_frame_complete(data: bytes) -> bool:
-    """Warunek until transportu: ramka ma ETX i zgadną długość."""
-    return (len(data) >= 2 and data[-1] == ETX
-            and len(data) - 1 == data[1])
+    Funkcja sprawdza granicę pierwszej ramki. Po jej wykryciu należy
+    pobrać `buffer[:1 + buffer[1]]`, a pozostałe bajty zachować do dalszego
+    parsowania.
+    """
+    if not isinstance(buffer, (bytes, bytearray, memoryview)):
+        return False
+    buffer = bytes(buffer)
+    if len(buffer) < 2 or buffer[0] != STX:
+        return False
 
-# ------------------------------------------------------------ testy
+    length = buffer[1]
+    if length < MIN_SAFE_LENGTH:
+        return False
+    expected_total = 1 + length  # STX + length bajtów pakietu
+    if len(buffer) < expected_total:
+        return False
+    return buffer[expected_total - 1] == ETX
+
+
+def extract_safe_frame(buffer: bytes) -> tuple[bytes, bytes]:
+    """Wyodrębnia pierwszą kompletną, poprawną ramkę i zwraca resztę bufora."""
+    if not safe_frame_complete(buffer):
+        raise AL1000SafeError("Brak kompletnej ramki na początku bufora")
+    buffer = bytes(buffer)
+    frame_end = 1 + buffer[1]
+    frame, remainder = buffer[:frame_end], buffer[frame_end:]
+    ok, reason = validate_frame(frame)
+    if not ok:
+        raise AL1000SafeError(reason)
+    return frame, remainder
+
+
 if __name__ == "__main__":
-    # WEKTOR Z MANUALA — golden test gramatyki Safe:
-    # "(0x2)(0x8) SAF0 (0x55)(0x43)(0x3)"
-    expected = bytes.fromhex("020853414630554303")
-    got = build_safe_command(0, "SAF0")
-    assert got == expected, \
-        f"CRC mismatch: {got.hex()} != {expected.hex()}"
-    print(f"wektor manuala: {expected.hex()}")
-    print(f"nasza ramka  : {got.hex()}  == OK")
+    # Niezależny wektor z instrukcji producenta.
+    manual_vector = bytes.fromhex("020853414630554303")
+    assert crc16_ccitt(b"SAF0") == 0x5543
+    assert build_safe_command(0, "SAF0") == manual_vector
+    assert is_valid_frame(manual_vector)
 
-    # round-trip: struktura odpowiedzi (pompa odpowiada tą samą
-    # gramatyką — symulacja "0I" jako data)
-    def frame_for(payload: bytes) -> bytes:
+    def make_frame(payload: bytes) -> bytes:
+        length = 1 + len(payload) + 2 + 1
         crc = crc16_ccitt(payload)
-        length = 1 + len(payload) + 2 + 1          # length..ETX włącznie
-        return (bytes([STX]) + bytes([length]) + payload
-                + bytes([(crc >> 8) & 0xFF, crc & 0xFF])
-                + bytes([ETX]))
+        return (
+            bytes((STX, length))
+            + payload
+            + crc.to_bytes(2, "big")
+            + bytes((ETX,))
+        )
 
-    ok, why = validate_frame(frame_for(b"0I"))
-    assert ok, why
-    r = parse_safe_response(frame_for(b"0I"))
-    assert (r.address, r.status) == (0, "I")
-    assert not r.is_alarm and not r.is_error
+    # Odpowiedź z adresem 0 i niezerowym adresem.
+    response = parse_safe_response(make_frame(b"0I"))
+    assert (response.address, response.status) == (0, "I")
+    response = parse_safe_response(make_frame(b"12I"))
+    assert (response.address, response.status) == (12, "I")
 
-    # z prefiksem adresu w data (sieć != 0): "12I"
-    ok, why = validate_frame(frame_for(b"12I"))
-    assert ok, why
-    r = parse_safe_response(frame_for(b"12I"))
-    assert (r.address, r.status) == (12, "I")
+    # Adres w odpowiedzi jest wymagany.
+    try:
+        parse_safe_response(make_frame(b"I"))
+    except AL1000SafeError:
+        pass
+    else:
+        raise AssertionError("Odpowiedź bez adresu powinna być odrzucona")
 
-    # bez prefiksu adresu: data "I" -> adres 0 (domyślny)
-    r = parse_safe_response(frame_for(b"I"))
-    assert (r.address, r.status) == (0, "I")
+    # Alarm.
+    response = parse_safe_response(make_frame(b"0A?S"))
+    assert response.is_alarm and response.alarm == "S"
 
-    # alarm A?S round-trip
-    r = parse_safe_response(frame_for(b"0A?S"))
-    assert r.is_alarm and r.alarm == "S"
-    ok, why = validate_frame(frame_for(b"0A?S"))
-    assert ok, why
+    # CRC i length muszą być sprawdzane.
+    invalid_crc = bytearray(make_frame(b"0I"))
+    invalid_crc[-3] ^= 0x01
+    assert not is_valid_frame(invalid_crc)
 
-    # zły CRC -> odrzucone (walidacja)
-    bad = frame_for(b"0I")
-    bad = bad[:-3] + bytes([0x00, 0x00]) + bytes([ETX])
-    ok, why = validate_frame(bad)
-    assert not ok and "CRC" in why
+    invalid_length = bytearray(make_frame(b"0I"))
+    invalid_length[1] += 1
+    assert not is_valid_frame(invalid_length)
 
-    # zły length -> odrzucone
-    bad_len = bytes([STX, 99]) + b"0I" \
-        + bytes([crc16_ccitt(b"0I") >> 8 & 0xFF,
-                  crc16_ccitt(b"0I") & 0xFF]) + bytes([ETX])
-    ok, why = validate_frame(bad_len)
-    assert not ok and "length" in why
+    # Odbiór fragmentowany i kilka ramek w jednym buforze.
+    first = make_frame(b"0I")
+    second = make_frame(b"0P")
+    assert not safe_frame_complete(first[:-1])
+    extracted, rest = extract_safe_frame(first + second)
+    assert extracted == first and rest == second
+    extracted2, rest2 = extract_safe_frame(rest)
+    assert extracted2 == second and rest2 == b""
+
+    # Adresu nie wolno po cichu pominąć dla pompy != 0.
+    try:
+        build_safe_command(12, "VER", with_address=False)
+    except AL1000SafeError:
+        pass
+    else:
+        raise AssertionError("Nie wolno pominąć niezerowego adresu")
 
     print("protocol_al1000_safe: OK")

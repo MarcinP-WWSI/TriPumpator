@@ -1,31 +1,29 @@
 {
   "rows": [
     [
-      null,
-      "Pompa demo (symulator)",
+      "COM9",
+      "Harvard Pump 11 Elite",
       {
         "diameter": 10.0,
         "force": 50.0
       }
     ],
     [
-      null,
-      "Pompa demo (symulator)",
+      "COM7",
+      "WPI AL-1000",
       {
-        "diameter": 10.0,
-        "force": 50.0
+        "diameter": 10.0
       }
     ],
     [
-      null,
-      "Pompa demo (symulator)",
+      "COM8",
+      "WPI AL-1000",
       {
-        "diameter": 10.0,
-        "force": 50.0
+        "diameter": 10.0
       }
     ]
   ],
-  "pump_settings_collapsed": true,
+  "pump_settings_collapsed": false,
   "safety_timer": 10,
   "window_pos": {
     "2": [
@@ -63,9 +61,9 @@
       49
     ]
   },
-  "pump1_geometry": "AdnQywADAAAAAAAHAAAARAAAARsAAAGJAAAABwAAAGIAAAEbAAABiQAAAAAAAAAABgAAAAAHAAAAYgAAARsAAAGJ",
-  "pump2_geometry": "AdnQywADAAAAAAEkAAAARwAAAjgAAAGMAAABJAAAAGUAAAI4AAABjAAAAAAAAAAABgAAAAEkAAAAZQAAAjgAAAGM",
-  "pump3_geometry": "AdnQywADAAAAAAI/AAAARwAAA1MAAAGMAAACPwAAAGUAAANTAAABjAAAAAAAAAAABgAAAAI/AAAAZQAAA1MAAAGM",
+  "pump1_geometry": "AdnQywADAAAAAAAHAAAARAAAARgAAAGJAAAABwAAAGIAAAEYAAABiQAAAAAAAAAABgAAAAAHAAAAYgAAARgAAAGJ",
+  "pump2_geometry": "AdnQywADAAAAAAEkAAAARwAAAjgAAAF2AAABJAAAAGUAAAI4AAABdgAAAAAAAAAABgAAAAEkAAAAZQAAAjgAAAF2",
+  "pump3_geometry": "AdnQywADAAAAAAI/AAAARwAAA1MAAAF2AAACPwAAAGUAAANTAAABdgAAAAAAAAAABgAAAAI/AAAAZQAAA1MAAAF2",
   "programator_geometry": "AdnQywADAAAAAANcAAAASAAABd4AAAMjAAADXAAAAGYAAAXeAAADIwAAAAAAAAAABgAAAANcAAAAZgAABd4AAAMj",
   "main_geometry": "AdnQywADAAAAAAAVAAACVgAAA0wAAAMdAAAAFQAAAnQAAANMAAADHQAAAAAAAAAABgAAAAAVAAACdAAAA0wAAAMd",
   "al1000_safe_mode": false

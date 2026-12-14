@@ -19,13 +19,13 @@ Resolution = Tuple[int, int]
 
 # Tried top-down when resolution=None ("Auto").
 RESOLUTION_CANDIDATES: List[Resolution] = [
-    (3840, 2160), (2560, 1440), (2048, 1536), (1920, 1080),
-    (1600, 1200), (1280, 1024), (1280, 720), (640, 480),
+    (5120, 2880),
+    (3840, 2160), (3840,2160),(3072,1728),(2592,1944) ,(2560, 1440),(2304, 1296), (2048, 1536),(1960, 1080), (1920, 1080),
+    (1600, 1200), (1280, 1024) , (1200,1600), (1280, 720), (640, 480),
 ]
 
 WARMUP_FRAMES = 10        # first frames after open are dark (auto-exposure)
 DEFAULT_JPEG_QUALITY = 95
-
 
 class CameraError(RuntimeError):
     """Raised when a camera cannot be opened, read or written to."""
