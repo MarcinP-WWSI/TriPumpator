@@ -34,7 +34,7 @@ from collections.abc import Callable
 
 from PyQt6.QtCore import pyqtSignal, Qt
 from PyQt6.QtWidgets import (
-    QMessageBox, QWidget,
+    QMessageBox, QWidget, QWIDGETSIZE_MAX,
 )
 
 from core.pump.base import (
@@ -86,15 +86,17 @@ class PumpWindow(QWidget):
         self._last_ts = None
         self._pump_id = pump_id
 
-        # rozmiary: dopiero showEvent zna prawdę (patrz _measure_sizes)
-        self._size_expanded: tuple[int, int] | None = None
-        self._size_collapsed: tuple[int, int] | None = None
-        self._pending_collapse: bool = False   # stan restorowany przed show
+
 
         # 1. UI w całości z Designera — kod NIE rusza geometrii
         self.ui = Ui_PumpWindow()
         self.ui.setupUi(self)
         self.setWindowTitle(f"Pompa {pump_id} — {caps.name}")
+
+        # rozmiary: dopiero showEvent zna prawdę (patrz _measure_sizes)
+        self._size_expanded: tuple[int, int] | None = None
+        self._size_collapsed: tuple[int, int] | None = None
+        self._pending_collapse: bool = False  # stan restorowany przed show
 
         # 2. aliasy: reszta kodu i testy czytają jak dotąd
         for name in ("link_label", "model_label", "version_label",
@@ -131,10 +133,11 @@ class PumpWindow(QWidget):
         self.start_btn.clicked.connect(lambda: self._submit(Op.START))
         self.stop_btn.clicked.connect(lambda: self._submit(Op.STOP))
 
-        # 5. restor zwinięcia: stan zapamiętany, APLIKACJA w showEvent
-        #    (przed show setFixedSize jest niepewny — patrz _measure_sizes)
+        # 5. restor zwinięcia PER OKNO: każda pompa ma swój klucz
+        #    (globalny klucz uzasiadłby trzy okna jednym togiem).
+        #    APLIKACJA w showEvent — przed show setFixedSize niepewny.
         self._pending_collapse = bool(self._settings.value(
-            "pump_settings_collapsed", False))
+            f"pump{pump_id}_settings_collapsed", False))
 
         self._attach()
 
@@ -142,25 +145,29 @@ class PumpWindow(QWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        if self._size_expanded is not None:
-            return                    # już zmierzone (ponowny show)
-        self._size_expanded = (self.width(), self.height())
-
+        if self._size_collapsed is not None:
+            return  # już zmierzone (ponowny show)
+        # ZWINIĘTY rozmiar — jak dotąd: adjustSize pyta layout
+        # (jedyne wiarygodne źródło; stara lekcja z pomiarem przed show).
         self.settings_box.setVisible(False)
         self.adjustSize()
         self._size_collapsed = (self.width(), self.height())
+        # Cofnij do rozwiniętego: restoreGeometry mógł zostawić
+        # zwinięty rozmiar z poprzedniej sesji, a adjustSize przed
+        # chwilą go nadpisał. _apply_collapse poniżej ustawi właściwe.
         self.settings_box.setVisible(True)
+        self.resize(*self._size_expanded)
 
         # sync PRZYCISKU z restorowanym stanem okna: Designer startuje
         # unchecked; bez tego restor collapsed=True zostawia przycisk
         # unchecked i PIERWSZY klik toggluje False->True (= zwija
-        # już-zwinięte) zamiast rozwijać. blockSignals: restor nie
-        # odpala _on_collapse (nie pisze do settings).
+        # już-zwinięte). blockSignals: restor nie odpala _on_collapse.
         self.collapse_btn.blockSignals(True)
         self.collapse_btn.setChecked(self._pending_collapse)
         self.collapse_btn.blockSignals(False)
 
         self._apply_collapse(self._pending_collapse)
+
     def _apply_collapse(self, collapsed: bool) -> None:
         """Zwiń/rozwiń: jeśli rozmiary jeszcze nie zmierzone (okno
         niewidoczne — tylko zapamiętaj stan), w przeciwnym razie
@@ -175,7 +182,8 @@ class PumpWindow(QWidget):
 
     def _on_collapse(self, checked: bool) -> None:
         self._apply_collapse(checked)
-        self._settings.setValue("pump_settings_collapsed", checked)
+        self._settings.setValue(
+            f"pump{self._pump_id}_settings_collapsed", checked)
 
     def _apply_caps_visibility(self, caps) -> None:
         u = self.ui

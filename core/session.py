@@ -105,7 +105,7 @@ class Session(QObject):
 
             self._pumps[pid] = handle
 
-            win = PumpWindow(pid, handle)
+            win = PumpWindow(pid, handle, settings=self._settings)
             win.closed.connect(lambda pid=pid: self.remove_pump(pid))
             self._windows[pid] = win
             if (geo := self._stored_geometry(f"pump{pid}")) is not None:

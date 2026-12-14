@@ -271,3 +271,24 @@ def test_poll_period_passed_to_factory(fake_handle_cls,
     session.start([(None, DEMO), (None, DEMO)])
     assert len(kw_seen) == 2
     assert all(kw.get("poll_period") == 0.2 for kw in kw_seen)
+
+def test_collapse_survives_shutdown(fake_handle_cls,
+                                    fake_settings_cls, qapp):
+    """STALY-DICT regres: toggle collapse NIE może zniknąć przy
+    zapisie geometrii w shutdown (jedna instancja settings)."""
+    st = fake_settings_cls()
+    made: list = []
+
+    def make():
+        fakes = [fake_handle_cls(), fake_handle_cls()]
+        s = Session(pump_factory=lambda p, k, **kw:
+                    made.append(1) or fakes[len(made) - 1])
+        s._settings = st
+        return s
+
+    s = make()
+    s.start([(None, DEMO), (None, DEMO)])
+    s._windows[1].collapse_btn.setChecked(True)
+    assert st.d["pump1_settings_collapsed"] is True
+    s.shutdown_all()                       # geometria przez TEN sam st
+    assert st.d["pump1_settings_collapsed"] is True

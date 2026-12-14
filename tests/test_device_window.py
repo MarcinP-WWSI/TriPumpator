@@ -348,7 +348,8 @@ def test_geometry_determinism(qapp, shown, fake_settings_cls,
     """19. Determinizm rozmiarów (showEvent jako jedyny pomiar)."""
     FS = fake_settings_cls
     st_e, st_c = FS(), FS()
-    st_c.d["pump_settings_collapsed"] = True
+    st_c.d["pump13_settings_collapsed"] = True
+    st_c.d["pump14_settings_collapsed"] = True
 
     def mk(pid, st):
         win = PumpWindow(pid, FakeHandle(DemoDriver.capabilities),
@@ -389,6 +390,15 @@ def test_geometry_determinism(qapp, shown, fake_settings_cls,
     assert (w_e1.width(), w_e1.height()) == size_e, "status ruszył"
     assert w_e1.alarm_banner.isVisibleTo(w_e1)
 
+    # REGRESJA: restoreGeometry zwiniętej sesji (PRZED show) nie może
+    # przeskalować pomiaru rozwinięcia — expanded zawsze z Designera.
+    w_r = PumpWindow(18, FakeHandle(DemoDriver.capabilities),
+                     settings=FS())
+    w_r.resize(*size_c)  # symulacja zapisu zwiniętej sesji
+    shown(w_r)
+    assert (w_r.width(), w_r.height()) == size_e, \
+        "zwinięty restore przeskalował pomiar expanded"
+
 
 def test_collapse_persistence(qapp, shown, fake_settings_cls):
     """19d. Persystencja zwinięcia (stan aplikowany w showEvent)."""
@@ -401,7 +411,7 @@ def test_collapse_persistence(qapp, shown, fake_settings_cls):
     assert w_p.rate_spin.isVisibleTo(w_p)   # default: rozwinięta
 
     w_p.collapse_btn.setChecked(True)
-    assert st_p.d == {"pump_settings_collapsed": True}
+    assert st_p.d == {"pump15_settings_collapsed": True}
     assert not w_p.rate_spin.isVisibleTo(w_p)
     assert w_p.rate_cur.isVisibleTo(w_p)
     assert w_p.disp_label.isVisibleTo(w_p)
@@ -413,22 +423,39 @@ def test_collapse_persistence(qapp, shown, fake_settings_cls):
     assert w_p.dir_cur.text() == "WDR"
 
     w_p.collapse_btn.setChecked(False)
-    assert st_p.d == {"pump_settings_collapsed": False}
+    assert st_p.d == {"pump15_settings_collapsed": False}
     assert w_p.rate_spin.isVisibleTo(w_p)
 
     # restor False -> rozwinięta
     w_p2 = PumpWindow(16, FakeHandle(DemoDriver.capabilities),
                       settings=st_p)
     shown(w_p2)
-    assert st_p.d == {"pump_settings_collapsed": False}
+    assert st_p.d["pump15_settings_collapsed"] is False
     assert w_p2.rate_spin.isVisibleTo(w_p2)
 
     # restor True -> zwinięta
     st_q = fake_settings_cls()
-    st_q.d["pump_settings_collapsed"] = True
+    st_q.d["pump17_settings_collapsed"] = True
     w_q = PumpWindow(17, FakeHandle(DemoDriver.capabilities),
                       settings=st_q)
     shown(w_q)
-    assert st_q.d == {"pump_settings_collapsed": True}
+    assert st_q.d == {"pump17_settings_collapsed": True}
     assert not w_q.rate_spin.isVisibleTo(w_q)
     assert w_q.rate_cur.isVisibleTo(w_q)
+
+def test_collapse_per_pump_key(qapp, fake_handle_cls,
+                               fake_settings_cls):
+    """Klucz per pompa; okno 2 nie dziedziczy stanu pompy 1."""
+    st = fake_settings_cls()
+    st.d["pump1_settings_collapsed"] = True
+    w1 = PumpWindow(1, fake_handle_cls(), settings=st)
+    w1.show()
+    assert w1.collapse_btn.isChecked()          # restor z klucza 1
+    assert not w1.settings_box.isVisibleTo(w1)  # i zastosowany
+    w2 = PumpWindow(2, fake_handle_cls(), settings=st)
+    w2.show()
+    assert not w2.collapse_btn.isChecked()       #pompa 2: default
+    w2.collapse_btn.setChecked(True)            # -> _on_collapse
+    assert st.d["pump2_settings_collapsed"] is True
+    assert "pump_settings_collapsed" not in st.d  # stary klucz umarł
+
