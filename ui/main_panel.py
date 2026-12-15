@@ -1,17 +1,21 @@
-"""Panel główny: zbiorczy widok stanowiska + operacje globalne.
+"""Main panel: a summary view of the station + global operations.
 
-Umowa:
-    set_pumps([(pump_id, model_name), ...])   buduje/odświeża tabelę
-    update_pump(pump_id, PumpStatus)          wpycha status pompy
-    set_link(pump_id, online: bool)           link + licznik online
-    clear_pumps()                             reset tabeli
+Contract:
+    set_pumps([(pump_id, model_name), ...])   builds/refreshes the table
+    update_pump(pump_id, PumpStatus)          pushes a pump status
+    set_link(pump_id, online: bool)           link + the online counter
+    clear_pumps()                             table reset
+    show_safety_alert(msg)                    failure banner + Continue
+    clear_safety_banner()                     banner down (Session)
 
-Sygnały wychodzące (subskrybuje Session):
+Outgoing signals (Session subscribes):
     start_all / stop_all / end_session
+    open_programator / show_safety_report / raise_tools
+    clear_failure_requested   (✓ Continue next to the banner)
 
-Panel nie zna handles ani okien pomp — dystrybucją komend zajmuje
-się Session, dzięki czemu operacje globalne są identyczne dla
-każdego modelu pompy.
+The panel knows neither handles nor pump windows — command
+distribution belongs to the Session, so global operations are
+identical for every pump model.
 """
 
 from __future__ import annotations
@@ -20,57 +24,60 @@ from PyQt6 import QtCore
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import (
     QHBoxLayout, QMainWindow, QPushButton, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QWidget, QLabel, QMessageBox,
+    QTableWidgetItem, QVBoxLayout, QWidget, QLabel,
 )
 from core.pump.base import PumpStatus, fmt_dispensed
 
-_COLS = ["#", "Model", "Link", "Stan", "Kierunek", "Rate",
-         "Dozowane", "Alarm"]
+_COLS = ["#", "Model", "Link", "State", "Direction", "Rate",
+         "Dispensed", "Alarm"]
 
-_PANEL_W = 824       # Twoja wypracowana szerokość
-_PANEL_BASE_H = 80   # Twoja baza — nagłówki, przyciski, luka
-_ROW_H = 30          # wysokość wiersza tabeli
+_PANEL_W = 824       # the tuned width
+_PANEL_BASE_H = 80   # the base — headers, buttons, slack
+_ROW_H = 30          # table row height
+
 
 class MainPanel(QMainWindow):
     start_all = pyqtSignal()
     stop_all = pyqtSignal()
     end_session = pyqtSignal()
     open_programator = pyqtSignal()
-    show_safety_report = pyqtSignal()  # SAF probe — raport pokazuje
+    show_safety_report = pyqtSignal()  # SAF probe — Session shows it
     raise_tools = pyqtSignal()
+    clear_failure_requested = pyqtSignal()  # ✓ Continue
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("TriPumpator — panel główny")
-        self._rows: dict[int, int] = {}          # pump_id -> wiersz
+        self.setWindowTitle(self.tr("TriPumpator — main panel"))
+        self._rows: dict[int, int] = {}          # pump_id -> row
         self._links: dict[int, bool] = {}        # pump_id -> online
         self._applied_size: QtCore.QSize | None = None
         self._pending_size: tuple[int, int] | None = None
         central = QWidget()
         root = QVBoxLayout(central)
         head = QHBoxLayout()
-        self.online_label = QLabel("Online: 0/0")
-        self.start_all_btn = QPushButton("▶ START wszystkie")
+        self.online_label = QLabel(self.tr("Online: 0/0"))
+        self.start_all_btn = QPushButton(self.tr("▶ START all"))
         self.start_all_btn.setStyleSheet(
             "font-weight: bold; background-color: #2e7d32; color: white;")
         self.start_all_btn.clicked.connect(self.start_all.emit)
-        self.stop_all_btn = QPushButton("■ STOP wszystkie")
+        self.stop_all_btn = QPushButton(self.tr("■ STOP all"))
         self.stop_all_btn.setStyleSheet(
             "font-weight: bold; background-color: #b71c1c; color: white;")
         self.stop_all_btn.clicked.connect(self.stop_all.emit)
-        self.end_btn = QPushButton("Zakończ sesję")
+        self.end_btn = QPushButton(self.tr("End session"))
         self.end_btn.clicked.connect(self.end_session.emit)
         for b in (self.start_all_btn, self.stop_all_btn, self.end_btn):
             head.addWidget(b)
 
-        self.btn_prog = QPushButton("⚙ Programator")
+        self.btn_prog = QPushButton(self.tr("⚙ Programator"))
         self.btn_prog.clicked.connect(self.open_programator.emit)
         head.addWidget(self.btn_prog)
 
         self.btn_safety = QPushButton("SAF…")
-        self.btn_safety.setToolTip(
-            "Najgorszy interwał komunikacji per pompa + sugerowany SAF.\n"
-            "Badaj przy pełnym obciążeniu (wszystkie pompy + procedura).")
+        self.btn_safety.setToolTip(self.tr(
+            "Worst communication interval per pump + a suggested "
+            "SAF.\nMeasure under full load (all pumps + a "
+            "procedure)."))
         self.btn_safety.clicked.connect(self.show_safety_report.emit)
         head.addWidget(self.btn_safety)
 
@@ -78,20 +85,27 @@ class MainPanel(QMainWindow):
         head.addWidget(self.online_label)
         root.addLayout(head)
 
-        # banner SAFETY/awarii — leci z Session.safety_alert
+        # SAFETY/failure banner — comes from Session.safety_alert;
+        # ✓ Continue clears it (Session.clear_failure)
+        alert_row = QHBoxLayout()
         self.safety_banner = QLabel(" ")
         self.safety_banner.setStyleSheet(
             "background-color: #c62828; color: white; padding: 4px;"
             "font-weight: bold;")
-        self.safety_banner.hide()  # pusty start (wiersz rezerwowany)
-        root.addWidget(self.safety_banner)
-
-        self.clear_failure_btn = QPushButton("✓ Kontynuuj")
-        self.clear_failure_btn.clicked.connect(self.clear_failure)
-        self.clear_failure_btn.hide()  # pokazuje się przy awarii
+        self.safety_banner.hide()
+        alert_row.addWidget(self.safety_banner, 1)
+        self.clear_failure_btn = QPushButton(self.tr("✓ Continue"))
+        self.clear_failure_btn.setToolTip(self.tr(
+            "Clear the failure banner and allow a restart."))
+        self.clear_failure_btn.clicked.connect(
+            self.clear_failure_requested.emit)
+        self.clear_failure_btn.hide()
+        alert_row.addWidget(self.clear_failure_btn)
+        root.addLayout(alert_row)
 
         self.table = QTableWidget(0, len(_COLS))
-        self.table.setHorizontalHeaderLabels(_COLS)
+        self.table.setHorizontalHeaderLabels(
+            [self.tr(c) for c in _COLS])
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(
             QTableWidget.EditTrigger.NoEditTriggers)
@@ -104,12 +118,19 @@ class MainPanel(QMainWindow):
     # ------------------------------------------------------------- API
 
     def show_safety_alert(self, msg: str) -> None:
-        """Slot pod Session.safety_alert — banner awarii/safety."""
+        """Slot for Session.safety_alert — the failure/safety
+        banner (+ the Continue button)."""
         self.safety_banner.setText(f"⚠ {msg}")
         self.safety_banner.show()
+        self.clear_failure_btn.show()
+
+    def clear_safety_banner(self) -> None:
+        """Banner down — called by Session.clear_failure()."""
+        self.safety_banner.hide()
+        self.clear_failure_btn.hide()
 
     def set_pumps(self, pumps: list[tuple[int, str]]) -> None:
-        """Zbuduj tabelę: [(pump_id, model_name), ...]."""
+        """Build the table: [(pump_id, model_name), ...]."""
         self._rows.clear()
         self._links.clear()
         self.table.setRowCount(len(pumps))
@@ -126,26 +147,27 @@ class MainPanel(QMainWindow):
         self._initializedSize = True
 
     def update_pump(self, pump_id: int, st: PumpStatus) -> None:
-        """Status pompy -> wiersz. Nieznane id: ignorowane.
+        """A pump status -> row. Unknown id: ignored.
 
-        Pola z None = status z odpowiedzi na KOMENDĘ (nie POLL): pompa
-        nie raportuje wtedy m.in. dozowania (AL-1000: tylko DIS;
-        P11: tylko status). Kasowanie znanej wartości dawało miganie
-        '12,456 µL -> puste -> 15,678 µL' przy STOP-ach kończących
-        dozowanie — None ZOSTAWIA komórkę w spokoju do POLL-a.
+        Fields left as None = a status from a response to a COMMAND
+        (not a POLL): the pump then does not report e.g. the
+        dispensed volume (AL-1000: only DIS; P11: only status).
+        Wiping a known value caused the flicker
+        '12,456 µL -> blank -> 15,678 µL' on the STOPs ending a
+        dispense — None LEAVES the cell alone until the next POLL.
 
-        Alarm to WYJĄTEK: żaden driver nie zostawia go "nieznanego"
-        (AL-1000: każda odpowiedź niesie stan alarmu; P11: cache
-        stall-a) — None = brak alarmu. Piszemy ALWAYS: gdyby był
-        warunkowy, wygasły alarm wisiałby w komórce po staremu.
-        Bez obawy o repaint: _set_cell nie rusza itemu przy
-        niezmienionym tekście.
+        The alarm is the EXCEPTION: no driver leaves it "unknown"
+        (AL-1000: every response carries the alarm state; P11: the
+        stall cache) — None = no alarm. We ALWAYS write it: were it
+        conditional, an expired alarm would sit in the cell
+        forever. No repaint worry: _set_cell does not touch the
+        item when the text is unchanged.
         """
         if (row := self._rows.get(pump_id)) is None:
             return
         if st.running is not None:
             self._set_cell(row, 3,
-                           "pracuje" if st.running else "stop")
+                           "running" if st.running else "stopped")
         if st.direction is not None:
             self._set_cell(row, 4, st.direction)
         if st.rate is not None:
@@ -170,14 +192,14 @@ class MainPanel(QMainWindow):
         self._refresh_online()
         self._retune_size()
 
-    # --------------------------------------------------------- pomocnicze
+    # --------------------------------------------------------- helpers
 
     def _set_cell(self, row: int, col: int, text: str) -> None:
-        """Aktualizuj komórkę BEZ przebudowy: istniejący item dostaje
-        tylko setText. Nowy QTableWidgetItem w setItem to usuń+wstaw
-        = pełny repaint — widoczne jako mignięcie przy polling co 0,5s.
-        Niezmieniony tekst nie dotyka itemu wcale (zero repaintu).
-        """
+        """Update a cell WITHOUT a rebuild: an existing item only
+        gets setText. A fresh QTableWidgetItem in setItem is
+        delete+insert = a full repaint — visible as a flicker with
+        polling every 0.5 s. Unchanged text does not touch the item
+        at all (zero repaints)."""
         item = self.table.item(row, col)
         if item is None:
             self.table.setItem(row, col, QTableWidgetItem(text))
@@ -186,30 +208,32 @@ class MainPanel(QMainWindow):
 
     def _refresh_online(self) -> None:
         n = sum(1 for v in self._links.values() if v)
-        self.online_label.setText(f"Online: {n}/{len(self._links)}")
+        self.online_label.setText(
+            self.tr("Online: {}/{}").format(n, len(self._links)))
 
     def closeEvent(self, event) -> None:
         self.end_session.emit()
         event.accept()
 
     def _retune_size(self) -> None:
-        """Zapisz ŻĄDANY rozmiar; aplikacja dopiero w showEvent —
-        przed pierwszym show minimumSizeHint jest nieświeże i WM
-        rozciąga okno do realnego minimum layoutu (wykryte printem:
-        resize 'dostaje' 170, a okno po show było większe)."""
+        """Store the REQUESTED size; apply it only in showEvent —
+        before the first show minimumSizeHint is stale and the WM
+        stretches the window to the layout's real minimum (found by
+        print: resize 'received' 170 while the window after show
+        was bigger)."""
         if self._applied_size is not None \
                 and self.size() != self._applied_size:
-            return                          # ręcznie zmienione — nie deptamy
+            return                          # manually changed — do not stomp
         h = _PANEL_BASE_H + _ROW_H * max(1, len(self._rows))
         self._pending_size = (_PANEL_W, h)
-        if self.isVisible():                # sesja już live (rebuild)?
+        if self.isVisible():                # session live (rebuild)?
             self._apply_size()
 
     def _apply_size(self) -> None:
         w, h = self._pending_size
-        self.setMinimumSize(w, h)           # WM nie ma czego przekładać
+        self.setMinimumSize(w, h)           # the WM has nothing to stretch
         self.resize(w, h)
-        self._applied_size = self.size()    # readback PO resize+show
+        self._applied_size = self.size()    # readback AFTER resize+show
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -218,17 +242,12 @@ class MainPanel(QMainWindow):
             self._pending_size = None
 
     def mousePressEvent(self, event) -> None:
-        """Klik w panelu = podnieś Tool-okna (pompy/Programator).
+        """A click in the panel = raise the Tool windows
+        (pumps/Programator).
 
-        changeEvent z WindowActivate NIE przychodzi dla Tool-okien na
-        Windows (wykryte printem: tylko 33/99/105) — z-order podnosimy
-        na pewnym evencie user-interakcji.
+        changeEvent with WindowActivate does NOT arrive for Tool
+        windows on Windows (found by print: only 33/99/105) — we
+        fix the z-order on a certain user-interaction event.
         """
         self.raise_tools.emit()
         super().mousePressEvent(event)
-
-    def clear_failure(self) -> None:
-        """Kasuj stan awarii (T2) — pozwól na restart procedury."""
-        self._handling_failure = False
-        # (opcjonalnie: emit sygnału do GUI — banner znika)
-        self.safety_cleared.emit()

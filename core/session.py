@@ -1,16 +1,18 @@
-"""Session: spina pompy (handles), okna pomp i panel główny.
+"""Session: wires pumps (handles), pump windows and the main panel.
 
-Cykl życia:
-    Session()           — konstrukcja (pump_factory: seam testowy)
-    start(config)       — pompy + okna + MainPanel; wątki robocze
-                          startują PO zasubskrybowaniu wszystkich slotów
-    remove_pump(pid)    — detach okna, zamknięcie wątku, rebuild panelu
-    shutdown_all()      — wszystko w dół + session_ended.emit()
+Lifecycle:
+    Session()           — construction (pump_factory: a test seam)
+    start(config)       — pumps + windows + MainPanel; worker threads
+                          start AFTER all slots are subscribed
+    remove_pump(pid)    — detach the window, close the thread,
+                          rebuild the panel
+    shutdown_all()      — everything down + session_ended.emit()
 
-Routing międzywątkowy idzie WYŁĄCZNIE przez _PumpRelay (QObject w
-GUI-wątku): bound methods mają afiliację wątku, więc Qt automatycznie
-kolejkuje dostarczenie z wątku roboczego. Lambdy na ścieżce between-
-thread są zakazane (brak receivera -> nieokreślone dostarczenie).
+Cross-thread routing goes EXCLUSIVELY through _PumpRelay (a QObject
+in the GUI thread): bound methods carry thread affinity, so Qt
+automatically queues the delivery from the worker thread. Lambdas
+on the between-thread path are forbidden (no receiver ->
+undefined delivery).
 """
 
 from __future__ import annotations
@@ -30,10 +32,10 @@ from ui.selector_window import JsonSettings
 
 
 class _PumpRelay(QObject):
-    """Przekaźnik jednej pompy: wątek roboczy -> GUI."""
+    """Relay of one pump: worker thread -> GUI."""
 
     def __init__(self, pid: int, session: "Session"):
-        super().__init__()          # bez parenta: żywotność przez _relays
+        super().__init__()          # no parent: lifetime via _relays
         self._pid = pid
         self._session = session
 
@@ -55,7 +57,7 @@ class _PumpRelay(QObject):
 
 class Session(QObject):
     session_ended = pyqtSignal()
-    safety_alert = pyqtSignal(str)     # komunikat SAFETY do GUI/panelu
+    safety_alert = pyqtSignal(str)     # SAFETY message to the GUI/panel
 
     def __init__(self, pump_factory: Callable = make_pump, parent=None):
         super().__init__(parent)
@@ -68,15 +70,16 @@ class Session(QObject):
         self.main_panel: MainPanel | None = None
         self._programator: ProgramatorWindow | None = None
         self._shutting_down = False
-        self._handling_failure = False    # re-entrancy guard (kaskada)
+        self._handling_failure = False    # re-entrancy guard (cascade)
         self._settings = JsonSettings()
 
     # ------------------------------------------------------------- start
 
     def start(self, config: list) -> None:
-        """config z selectora: [(port|None, model_key, setup|None), ...]."""
+        """config from the selector:
+        [(port|None, model_id, setup|None), ...]."""
         if self._pumps:
-            raise RuntimeError("sesja już wystartowana")
+            raise RuntimeError("session already started")
 
         safe_mode = bool(
             self._settings_value("al1000_safe_mode", False))
@@ -97,7 +100,7 @@ class Session(QObject):
 
             relay = _PumpRelay(pid, self)
             handle.status.connect(relay.on_status)
-            handle.error.connect(relay.on_error)      # T2: błąd -> stop
+            handle.error.connect(relay.on_error)      # T2: error -> stop
             handle.online.connect(relay.on_online)
             handle.offline.connect(relay.on_offline)
             handle.version.connect(relay.on_version)
@@ -109,10 +112,10 @@ class Session(QObject):
             win.closed.connect(lambda pid=pid: self.remove_pump(pid))
             self._windows[pid] = win
             if (geo := self._stored_geometry(f"pump{pid}")) is not None:
-                win.restoreGeometry(geo)  # PRZED show — zna ramkę
+                win.restoreGeometry(geo)  # BEFORE show — knows the frame
             win.show()
 
-            handle.start()                  # wątek w górę jako OSTATNI
+            handle.start()                  # thread up LAST
 
             if setup:
                 if "diameter" in setup:
@@ -132,39 +135,43 @@ class Session(QObject):
         self.main_panel.stop_all.connect(self.stop_all)
         self.main_panel.end_session.connect(self.shutdown_all)
         self.main_panel.open_programator.connect(self.open_programator)
-        self.main_panel.show_safety_report.connect(self._show_safety_report)
+        self.main_panel.show_safety_report.connect(
+            self._show_safety_report)
         self.main_panel.raise_tools.connect(self._raise_tools)
+        self.main_panel.clear_failure_requested.connect(
+            self.clear_failure)
 
-        # T4->GUI: alerty safety/awarii do panelu (banner)
+        # T4->GUI: safety/failure alerts to the panel (banner)
         self.safety_alert.connect(self.main_panel.show_safety_alert)
 
 
-
         if (geo := self._stored_geometry("main")) is not None:
-            self.main_panel.restoreGeometry(geo)  # zna ramkę, nie dryfuje
+            self.main_panel.restoreGeometry(geo)  # knows the frame
         self.main_panel.show()
 
     def _raise_tools(self) -> None:
         for win in self._windows.values():
             win.show()
             win.raise_()
-            win.activateWindow()    # <- dopisz na próbę
+            win.activateWindow()
         if self._programator is not None:
             self._programator.show()
             self._programator.raise_()
             self._programator.activateWindow()
 
     def _settings_value(self, key: str, default):
-        """Odczyt z tripumpator.json (seam testowy: _settings podmieniany)."""
+        """Read from tripumpator.json (test seam: _settings
+        swappable)."""
         return self._settings.value(key, default)
 
     def _save_window_positions(self) -> None:
-        """Zapis geometrii okien do tripumpator.json (base64 saveGeometry).
+        """Save window geometries to tripumpator.json (base64
+        saveGeometry).
 
-        saveGeometry/restoreGeometry (nie ręczne x,y!): DWM przy show na
-        Tool+StaysOnTop przelicza client<->frame i tyka y o wysokość
-        ramki (wykryte printem: 46 -> 16 -> -14, kumulatywnie).
-        saveGeometry zna ramkę i nie dryfuje.
+        saveGeometry/restoreGeometry (never manual x,y!): on show of
+        a Tool window DWM converts client<->frame and nudges y by
+        the frame height (found by print: 46 -> 16 -> -14,
+        cumulative). saveGeometry knows the frame — no drift.
         """
         for pid, win in self._windows.items():
             self._settings.setValue(
@@ -182,7 +189,7 @@ class Session(QObject):
                 .data().decode("ascii"))
 
     def _stored_geometry(self, key: str) -> bytes | None:
-        """Zapisana geometria (base64 QByteArray z saveGeometry)."""
+        """A stored geometry (base64 QByteArray from saveGeometry)."""
         b64 = self._settings.value(f"{key}_geometry")
         if not b64 or not isinstance(b64, str):
             return None
@@ -192,23 +199,25 @@ class Session(QObject):
         except Exception:
             return None
 
-    # --------------------------------------------------- operacje globalne
+    # --------------------------------------------------- global operations
 
     def start_all(self) -> None:
-        # WYCOFANE SAF: patrz al1000.py — SAF>0 = Safe Mode = parser pada.
-        # Plan A (protocol_al1000_safe) przywróci uzbrajanie tu.
+        # SAF WITHDRAWN: see al1000.py — SAF>0 = Safe Mode = the Basic
+        # parser dies. Plan A (protocol_al1000_safe) will restore the
+        # arming here.
         for h in self._pumps.values():
             h.submit(Op.START)
 
     def stop_all(self, drain: bool = False) -> None:
-        """STOP do wszystkich pomp.
+        """STOP to all pumps.
 
-        drain=True: po submitach ZCZEKAJ chwilę, aż workerzy zdejmą
-        STOP-y z kolejek — wołane przed ubiciem wątków (T3), bo martwy
-        wątek nie wykona STOP-u i pompa zostałaby biegnąca.
-        Worker zawsze bierze komendę z kolejki przed POLL-em, więc
-        deadline krótki (1 s) wystarcza na zdrowe pompy; wiszące
-        (offline) po prostu przekroczą deadline i pójdą w dół.
+        drain=True: after the submits, WAIT briefly until the
+        workers take the STOPs off their queues — called before
+        killing threads (T3), because a dead thread will not
+        execute a STOP and the pump would be left running.
+        The worker always takes a command off the queue before a
+        POLL, so a short deadline (1 s) is enough for healthy pumps;
+        hanging ones (offline) just exceed the deadline and go down.
         """
         for h in self._pumps.values():
             h.submit(Op.STOP)
@@ -216,11 +225,13 @@ class Session(QObject):
             self._drain(deadline_s=1.0)
 
     def _drain(self, deadline_s: float) -> None:
-        """Oddaj czas wątkom roboczym na wyjęcie STOP-ów z kolejek.
+        """Give the worker threads time to take the STOPs off the
+        queues.
 
-        Czeka aż pending_status()==0 u WSZYSTKICH pomp albo deadline.
-        time.sleep w GUI-wątku jest tu legalne: workerzy żyją we własnych
-        wątkach, nie potrzebują naszej pętli zdarzeń, żeby pracować.
+        Waits until pending_status()==0 for ALL pumps or the
+        deadline. time.sleep in the GUI thread is legal here: the
+        workers live in their own threads and do not need our event
+        loop to work.
         """
         deadline = time.monotonic() + deadline_s
         while time.monotonic() < deadline:
@@ -232,12 +243,12 @@ class Session(QObject):
     # -------------------------------------------------------- programator
 
     def open_programator(self) -> None:
-        """Pokaż Programator (jedna instancja na sesję).
+        """Show the Programator (one instance per session).
 
-        Geometria przez saveGeometry/restoreGeometry — ręczne x,y
-        przelicza DWM przy każdym show na Tool+StaysOnTop (y dryfuje
-        o wysokość ramki, kumulatywnie; wykryte printem 46->16->-14).
-        restoreGeometry zna ramkę i nie dryfuje.
+        Geometry via saveGeometry/restoreGeometry — manual x,y is
+        re-computed by DWM on every show of a Tool window (y drifts
+        by the frame height, cumulatively; found by print
+        46->16->-14). restoreGeometry knows the frame — no drift.
         """
         geo = self._stored_geometry("programator")
         if self._programator is None:
@@ -246,15 +257,19 @@ class Session(QObject):
             prog._runner.stopped.connect(self.stop_all)
             self._programator = prog
         if geo is not None:
-            self._programator.restoreGeometry(geo)  # zawsze PRZED show
+            self._programator.restoreGeometry(geo)  # always BEFORE show
         self._programator.show()
         self._programator.raise_()
         self._programator.activateWindow()
 
     def safety_report(self) -> str:
-        """Raport interwałów pod SAF: per pompa + sugerowany SAF."""
-        lines = ["Safety probe — najgorszy interwał udanych wymian:",
-                 f"{'pompa':>6} {'model':<24} {'max gap':>10} {'sugerowany SAF':>14}"]
+        """Interval report for SAF: per pump + a suggested SAF."""
+        lines = [self.tr(
+                     "Safety probe — worst interval of successful "
+                     "exchanges:"),
+                 f"{self.tr('pump'):>6} {self.tr('model'):<24} "
+                 f"{self.tr('max gap'):>10} "
+                 f"{self.tr('suggested SAF'):>14}"]
         worst = 0.0
         for pid, h in sorted(self._pumps.items()):
             gap = h.max_gap_s()
@@ -264,19 +279,20 @@ class Session(QObject):
                          f"{gap:>9.2f}s "
                          f"{'—' if not sug else f'{sug:.0f}s':>14}")
         lines.append("")
-        lines.append(f"Sugerowany safety_timer = max(2 × {worst:.2f}s, 5)"
-                     f" = {max(2 * worst, 5.0):.0f} s")
+        lines.append(self.tr(
+            "Suggested safety_timer = max(2 × {g:.2f}s, 5) = {s:.0f} s"
+        ).format(g=worst, s=max(2 * worst, 5.0)))
         return "\n".join(lines)
 
     # ------------------------------------------------------- safety (T2)
 
     def _on_pump_error(self, pid: int, msg: str) -> None:
-        """Błąd komendy pompy => stop wszystkiego + procedury.
+        """A pump command error => stop everything + the procedure.
 
-        Komunikat leci przez safety_alert (GUI odbiera w pliku 4);
-        NIE ruszamy main_panel wprost — jego widgety to nie nasza
-        sprawa i patrz: status_label nie istnieje w MainPanel
-        (wykryte tracebackiem 0xC0000409 przy awarii pompy).
+        The message travels via safety_alert (the GUI receives it);
+        we do NOT touch main_panel directly — its widgets are not
+        our business (see: status_label does not exist in MainPanel
+        — found via a 0xC0000409 traceback on a pump failure).
         """
         if self._shutting_down or self._handling_failure:
             return
@@ -285,25 +301,39 @@ class Session(QObject):
             self.stop_all()
             if self._programator is not None:
                 self._programator._runner.stop()
-            self.safety_alert.emit(f"AWARIA pompy {pid}: {msg}")
+            self.safety_alert.emit(
+                self.tr("Pump {} failure: {}").format(pid, msg))
         finally:
             self._handling_failure = False
 
-    def _show_safety_report(self) -> None:
-        """SAF probe: raport gapów + sugerowany SAF — pokazuje Session
-        (panel tylko emituje; nie zna sesji — zasada od etapu 11)."""
-        QMessageBox.information(
-            self.main_panel, "Safety probe", self.safety_report())
+    def clear_failure(self) -> None:
+        """Clear the failure state (T2): banner down, restart
+        allowed."""
+        if self._shutting_down:
+            return
+        self._handling_failure = False
+        if self.main_panel is not None:
+            self.main_panel.clear_safety_banner()
 
-    # --------------------------------------------------- routing do panelu
+    def _show_safety_report(self) -> None:
+        """SAF probe: gap report + suggested SAF — shown by Session
+        (the panel only emits; it knows no session — the stage-11
+        principle)."""
+        QMessageBox.information(
+            self.main_panel, self.tr("Safety probe"),
+            self.safety_report())
+
+    # --------------------------------------------------- routing to the panel
 
     def _on_status(self, pid: int, st: PumpStatus) -> None:
         if st.safety_fault and not self._handling_failure \
                 and not self._shutting_down:
-            # SAFETY fault = stan terminalny pompy: stop procedury
-            # i wszystkiego; JEDEN komunikat (bez dublowania alertów)
+            # SAFETY fault = a terminal pump state: stop the
+            # procedure and everything; ONE message (no doubled
+            # alerts).
             self._on_pump_error(
-                pid, "SAFETY: wyłączona przez safety timer (SAF)")
+                pid, self.tr(
+                    "SAFETY: disabled by the safety timer (SAF)"))
         if self.main_panel is not None and pid in self._pumps:
             self.main_panel.update_pump(pid, st)
 
@@ -315,13 +345,14 @@ class Session(QObject):
     def _on_version(self, pid: int, v: str) -> None:
         self._last_version[pid] = v
 
-    # -------------------------------------------------------- usuwanie
+    # -------------------------------------------------------- removal
 
     def remove_pump(self, pid: int) -> None:
         if pid not in self._pumps:
-            return                     # już usunięta (guard rekurencji)
+            return                     # already removed (recursion guard)
         handle = self._pumps[pid]
-        # T3: STOP zanim wątek umrze — pompa nie zostaje biegnąca
+        # T3: STOP before the thread dies — the pump must not keep
+        # running.
         handle.submit(Op.STOP)
         win = self._windows.pop(pid)
         win.detach()
@@ -347,20 +378,20 @@ class Session(QObject):
             if pid in self._pumps:
                 self.main_panel.set_link(pid, up)
 
-    # -------------------------------------------------------- koniec sesji
+    # -------------------------------------------------------- session end
 
     def shutdown_all(self) -> None:
         if self._shutting_down:
             return
         self._shutting_down = True
-        # pełny B: pozycje okien do tripumpator.json PRZED zamknięciem
+        # full B: window positions to tripumpator.json BEFORE closing
         self._save_window_positions()
         self.stop_all(drain=True)
         for pid in list(self._pumps):
             self.remove_pump(pid)
         if self._programator is not None:
             prog, self._programator = self._programator, None
-            prog.close()  # closeEvent stopuje runnera, jeśli biegnie
+            prog.close()  # closeEvent stops the runner if it runs
         if self.main_panel is not None:
             panel, self.main_panel = self.main_panel, None
             panel.close()              # end_session -> shutdown_all: no-op

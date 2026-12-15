@@ -1,4 +1,4 @@
-"""Testy MainPanel — przeniesione wprost z __main__."""
+"""MainPanel tests — ported from __main__."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ def _click_events(m):
 
 
 def test_set_pumps(m):
-    m.set_pumps([(1, "WPI AL-1000"), (2, "Pompa demo"),
+    m.set_pumps([(1, "WPI AL-1000"), (2, "Demo pump (simulator)"),
                  (3, "WPI AL-1000")])
     assert m.table.rowCount() == 3
     assert m.table.item(0, 1).text() == "WPI AL-1000"
@@ -44,7 +44,7 @@ def test_update_pump_row(m):
     m.update_pump(2, PumpStatus(running=True, direction="WDR",
                                 rate=120.0, rate_unit="mL/h",
                                 dispensed=1.5, dispensed_unit="mL"))
-    assert m.table.item(1, 3).text() == "pracuje"
+    assert m.table.item(1, 3).text() == "running"
     assert m.table.item(1, 4).text() == "WDR"
     assert m.table.item(1, 5).text() == "120.000 mL/h"
     assert m.table.item(1, 6).text() == "1.500 mL"
@@ -54,7 +54,7 @@ def test_update_pump_row(m):
 def test_stop_and_alarm_cells(m):
     m.set_pumps([(1, "a"), (2, "b")])
     m.update_pump(2, PumpStatus(running=False, alarm="S"))
-    assert m.table.item(1, 3).text() == "stop"
+    assert m.table.item(1, 3).text() == "stopped"
     assert m.table.item(1, 7).text() == "S"
 
 
@@ -63,8 +63,42 @@ def test_dispensed_autoscale(m):
     m.update_pump(1, PumpStatus(dispensed=50.0, dispensed_unit="µL"))
     assert m.table.item(0, 6).text() == "50.000 µL"
     m.update_pump(1, PumpStatus(dispensed=0.0004,
-                                dispensed_unit="mL"))
+                                 dispensed_unit="mL"))
     assert m.table.item(0, 6).text() == "0.400 µL"
+
+
+def test_command_response_keeps_cells(m):
+    """A status from a command response (dispensed=None) does NOT
+    wipe a known value — the flicker on the STOPs ending a
+    dispense."""
+    m.set_pumps([(1, "a")])
+    m.update_pump(1, PumpStatus(running=True, dispensed=12.456,
+                                dispensed_unit="µL"))
+    m.update_pump(1, PumpStatus(running=False))     # STOP response
+    assert m.table.item(0, 6).text() == "12.456 µL"
+    m.update_pump(1, PumpStatus(running=False, dispensed=15.678,
+                                dispensed_unit="µL"))
+    assert m.table.item(0, 6).text() == "15.678 µL"
+
+
+def test_set_cell_reuses_item(m):
+    """_set_cell does not recreate the item: the same object, no
+    repaint."""
+    m.set_pumps([(1, "a")])
+    m.update_pump(1, PumpStatus(running=True))
+    first = m.table.item(0, 3)
+    m.update_pump(1, PumpStatus(running=True))     # text unchanged
+    assert m.table.item(0, 3) is first
+
+
+def test_alarm_expires(m):
+    """The alarm is written unconditionally — it clears when the
+    pump returns to normal."""
+    m.set_pumps([(1, "a")])
+    m.update_pump(1, PumpStatus(running=False, alarm="S"))
+    assert m.table.item(0, 7).text() == "S"
+    m.update_pump(1, PumpStatus(running=False))
+    assert m.table.item(0, 7).text() == ""
 
 
 def test_none_statuses(m):
@@ -98,7 +132,23 @@ def test_clear_pumps(m):
     m.clear_pumps()
     assert m.table.rowCount() == 0
     assert m.online_label.text() == "Online: 0/0"
-    m.update_pump(1, PumpStatus(running=True))    # po czyszczeniu: no-op
+    m.update_pump(1, PumpStatus(running=True))    # after clear: no-op
+
+
+def test_safety_alert_and_continue(m):
+    """Banner + ✓ Continue appear on an alert; the button emits;
+    clear_safety_banner hides both."""
+    got: list = []
+    m.clear_failure_requested.connect(lambda: got.append(True))
+    m.show_safety_alert("Pump 1 failure: test")
+    assert "Pump 1 failure" in m.safety_banner.text()
+    assert m.safety_banner.isVisibleTo(m)
+    assert m.clear_failure_btn.isVisibleTo(m)
+    m.clear_failure_btn.click()
+    assert got == [True]
+    m.clear_safety_banner()
+    assert not m.safety_banner.isVisibleTo(m)
+    assert not m.clear_failure_btn.isVisibleTo(m)
 
 
 def test_close_emits_end(m):
@@ -106,26 +156,3 @@ def test_close_emits_end(m):
     m.set_pumps([(1, "a")])
     m.close()
     assert events == ["end"]
-
-def test_command_response_keeps_cells(m):
-    """Status z odpowiedzi na komendę (dispensed=None) NIE czyści
-    znanej wartości — miganie przy STOP-ach kończących dozowanie."""
-    m.set_pumps([(1, "a")])
-    m.update_pump(1, PumpStatus(running=True, dispensed=12.456,
-                                dispensed_unit="µL"))
-    # STOP w procedurze: odpowiedź bez dispensed
-    m.update_pump(1, PumpStatus(running=False))
-    assert m.table.item(0, 6).text() == "12.456 µL"
-    # wartość zmienia dopiero POLL z nową objętością
-    m.update_pump(1, PumpStatus(running=False, dispensed=15.678,
-                                dispensed_unit="µL"))
-    assert m.table.item(0, 6).text() == "15.678 µL"
-
-
-def test_set_cell_reuses_item(m):
-    """_set_cell nie odtwarza itemu: ten sam obiekt, brak repaintu."""
-    m.set_pumps([(1, "a")])
-    m.update_pump(1, PumpStatus(running=True))
-    first = m.table.item(0, 3)
-    m.update_pump(1, PumpStatus(running=True))     # bez zmiany tekstu
-    assert m.table.item(0, 3) is first
