@@ -62,8 +62,8 @@ if SIMULATION:
             self._aborted_at = None
 
         def reload_timing(self):
-            """Timing-i czytane Z ŻYCIA env (nie tylko z importu) —
-            testy/debug zmieniają SIM_* bez restartu procesu."""
+            """Timings read from the LIVE env (not only at import) —
+            tests/debug change SIM_* without a process restart."""
             self.startup_delay = float(os.environ.get("SIM_STARTUP", "0.3"))
             self.prephase_s = float(os.environ.get("SIM_PREPHASE", "2.0"))
             self.duration_s = float(os.environ.get("SIM_DURATION", "10.0"))
@@ -117,9 +117,10 @@ if SIMULATION:
             self._record("close_driver")
 
         def start_method(self, path=""):
-            # ORYGINALNA logika fake'a — ŻADNEJ pętli budżetu tutaj:
-            # czekanie na busy siedzi w module-level start() (wrapper).
-            # Ta wersja ustawia _t0 natychmiast i nie ma prawa paść.
+            # The fake's ORIGINAL logic — NO budget loop here: the
+            # wait-for-busy lives in the module-level start()
+            # wrapper. This version sets _t0 immediately and cannot
+            # fail on its own timing.
             self._record("start_method", path)
             if self.fail_mode == "start":
                 raise DeviceNotConnectedToIviumSoftError("SIM_FAIL=start")
@@ -187,12 +188,13 @@ def start(file_path):
         _open_driver()
         Pyvium.start_method(path.replace("\\", "/"))
 
-        # Wait for busy (status 2) so is_finished() does not lie during
-        # startup. Budżet SKALOWANY z czasu startu: fake z SIM_STARTUP
-        # > 3 s wchodzi w busy poźniej niż stary budżet — wtedy
-        # _assumed_done fałszował bramki MEAS_RUNNING (procedures3/4).
-        # Realny pyvium nie ma startup_delay -> getattr default 0.0
-        # -> budżet zostaje 3 s jak dotąd.
+        # Wait for busy (status 2) so is_finished() does not lie
+        # during startup. The budget is SCALED with the startup time:
+        # a fake with SIM_STARTUP > 3 s enters busy later than the
+        # old fixed budget — then _assumed_done would falsify the
+        # MEAS_RUNNING gates (procedures3/4). The real pyvium has no
+        # startup_delay -> the getattr default 0.0 -> the budget
+        # stays 3 s as before.
         t0 = time.time()
         budget = max(3.0, getattr(Pyvium, "startup_delay", 0.0) + 1.0)
         while time.time() - t0 < budget:
@@ -201,7 +203,7 @@ def start(file_path):
                 break
             time.sleep(0.1)
         if not _saw_busy:
-            _assumed_done = True   # method ended before busy showed up
+            _assumed_done = True   # the method ended before busy showed up
         return path
 
 
@@ -221,8 +223,8 @@ def get_point_count():
 
 
 def shutdown(abort=True, timeout_s=30):
-    """Abort (optional), remove the temp .imf copy, close the driver.
-    Returns True if a measurement was actually aborted."""
+    """Abort (optional), remove the temp .imf copy, close the
+    driver. Returns True if a measurement was actually aborted."""
     global _driver_open
     aborted = False
     with _lock:

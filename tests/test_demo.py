@@ -1,7 +1,7 @@
-"""Testy DemoDriver — przeniesione wprost z __main__.
+"""DemoDriver tests — ported from __main__.
 
-FakeClock jako fixture-fabryka; każdy scenariusz izolowany (w __main__
-dzieliły stan — stąd tamtejsze clear-y).
+FakeClock as a fixture-factory; every scenario isolated (in
+__main__ they shared state — hence the clears there).
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ def test_version(pump):
 
 
 def test_infusion_accumulates(pump, clk):
-    """120 mL/h przez 0.5 h -> 60 mL; stop mrozi."""
+    """120 mL/h for 0.5 h -> 60 mL; a stop freezes."""
     d = pump
     d.execute(Op.SET_RATE, value=120, unit="mL/h")
     d.execute(Op.START)
@@ -51,7 +51,7 @@ def test_infusion_accumulates(pump, clk):
     assert abs(st.dispensed - 60.0) < 1e-6 and st.dispensed_unit == "mL"
 
     d.execute(Op.STOP)
-    clk.advance(1.0)                    # pauza: nic nie dokłada
+    clk.advance(1.0)                    # paused: nothing added
     assert d.poll().dispensed == 60.0
     d.execute(Op.SET_RATE, value=60, unit="mL/h")
     d.execute(Op.START)
@@ -70,7 +70,7 @@ def test_wdr_separate_counter(clk):
     st = d.poll()
     assert abs(st.dispensed - 60.0) < 1e-6      # WDR: 60
     d.execute(Op.SET_DIRECTION, direction="INF")
-    assert d.poll().dispensed == 60.0           # INF: też 60 (osobno)
+    assert d.poll().dispensed == 60.0           # INF: also 60 (separate)
 
 
 def test_clear_dispensed(pump):
@@ -82,7 +82,7 @@ def test_clear_dispensed(pump):
 
 
 def test_target_volume_auto_stop(pump, clk):
-    """100 mL/h, target 10 mL -> auto-stop po 0.1 h."""
+    """100 mL/h, target 10 mL -> auto-stop after 0.1 h."""
     d = pump
     d.execute(Op.SET_RATE, value=100, unit="mL/h")
     d.execute(Op.SET_TARGET_VOLUME, volume=10)
@@ -95,14 +95,15 @@ def test_target_volume_auto_stop(pump, clk):
 
 
 def test_target_time_auto_stop(clk):
-    """30 s biegu -> auto-stop; pauza mrozi odliczanie."""
+    """30 s of running -> auto-stop; a pause freezes the
+    countdown."""
     d = DemoDriver(clock=clk)
     d.execute(Op.SET_TARGET_TIME, seconds=30)
     d.execute(Op.START)
     clk.advance_s(20)
     assert d.poll().running                 # 20 < 30
     d.execute(Op.STOP)
-    clk.advance_s(100)                      # pauza: zegar biegu stoi
+    clk.advance_s(100)                      # paused: the run clock stands
     d.execute(Op.START)
     clk.advance_s(11)                       # 20+11=31 >= 30
     st = d.poll()
@@ -110,7 +111,7 @@ def test_target_time_auto_stop(clk):
 
 
 def test_target_time_clear_window(clk):
-    """CLEAR kasuje okno czasu — liczy od zera."""
+    """CLEAR wipes the time window — it counts from zero."""
     d = DemoDriver(clock=clk)
     d.execute(Op.SET_TARGET_TIME, seconds=30)
     d.execute(Op.START)
@@ -119,7 +120,7 @@ def test_target_time_clear_window(clk):
     d.execute(Op.CLEAR_DISPENSED)
     d.execute(Op.START)
     clk.advance_s(10)
-    assert d.poll().running                 # od zera: 10 < 30
+    assert d.poll().running                 # from zero: 10 < 30
     clk.advance_s(20)
     assert not d.poll().running
 
@@ -141,7 +142,7 @@ def test_both_targets_first_hit_wins(clk):
     d.execute(Op.START)
     clk.advance_s(10)
     st = d.poll()
-    assert not st.running and abs(st.dispensed - 10.0) < 1e-6  # czas wygrał
+    assert not st.running and abs(st.dispensed - 10.0) < 1e-6  # time won
 
 
 def test_purge_max_rate(pump, clk):
@@ -191,7 +192,7 @@ def test_alarm_once(pump):
 
 def test_validate_rate(pump):
     d = pump
-    d.validate_rate  # noqa: B018 — sens linii niżej
+    d.validate_rate  # noqa: B018 — the point is the lines below
     assert d.validate_rate(120.0, "mL/h") is None
     assert d.validate_rate(700.0, "mL/h") is not None
     assert d.validate_rate(2.0, "mL/min") is None

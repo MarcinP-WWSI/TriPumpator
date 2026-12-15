@@ -1,8 +1,10 @@
-"""Gdzie mieszka aplikacja — zgodnie dla 'python -m' i PyInstaller.
+"""Where the application lives — uniform for 'python -m' and
+PyInstaller.
 
-PyInstaller rozpakowuje do tymczasowego _MEIPASS; __file__ wskazuje
-tam, NIE do katalogu exe. Dane użytkownika (ustawienia, procedury)
-muszą leżeć obok exe (portable) — stąd app_dir().
+PyInstaller unpacks into a temporary _MEIPASS; __file__ points
+there, NOT to the exe's directory. User data (settings,
+procedures) must live next to the exe (portable) — hence
+app_dir().
 """
 from __future__ import annotations
 
@@ -11,7 +13,8 @@ from pathlib import Path
 
 
 def app_dir() -> Path:
-    """Katalog aplikacji: obok .exe w buildzie, root projektu w dev."""
+    """The application directory: next to the .exe in a build, the
+    project root in dev."""
     if getattr(sys, "frozen", False):          # PyInstaller
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent.parent

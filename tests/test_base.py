@@ -1,4 +1,4 @@
-"""testy core.pump.base — przeniesione wprost z __main__."""
+"""core.pump.base tests — ported from __main__."""
 import pytest
 from core.pump.base import (
     PumpCapabilities, PumpCommandError, BasePumpDriver,
@@ -71,7 +71,7 @@ def test_validate_rate():
     d = _T(transport=None)
     assert d.validate_rate(250.0, "mL/h") is None
     assert d.validate_rate(600.0, "mL/h") is not None
-    assert "jednostka" in d.validate_rate(1.0, "L/h")
+    assert "unit" in d.validate_rate(1.0, "L/h")
     assert d.validate_rate(2.0, "mL/min") is not None
 
     class _T2(_T):

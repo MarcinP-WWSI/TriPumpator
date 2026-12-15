@@ -1,6 +1,7 @@
-"""Testy P11EliteDriver — przeniesione wprost z __main__.
+"""P11EliteDriver tests — ported from __main__.
 
-FakeP11 jako klasa modułowa (instancja w fixture — świeża per test).
+FakeP11 as a modular class (an instance in the fixture — fresh per
+test).
 """
 
 from __future__ import annotations
@@ -12,7 +13,8 @@ from core.pump.models.p11elite import P11EliteDriver, parse_ttime
 
 
 class FakeP11:
-    """Pump 11 do testów drivera w izolacji (identyczny z __main__)."""
+    """A Pump 11 for driver tests in isolation (identical to
+    __main__)."""
 
     def __init__(self):
         self.sent: list[str] = []
@@ -32,7 +34,7 @@ class FakeP11:
         self.sent.append(cmd)
         lines: list[str] = []
 
-        # 1. najpierw EFEKT komendy — jak w realnej pompie
+        # 1. first the command's EFFECT — like a real pump
         if cmd == "echo off":
             self.echo = False
         elif cmd == "ver":
@@ -78,7 +80,8 @@ class FakeP11:
             self.running = True
             self.direction = "INF" if cmd == "irun" else "WDR"
         elif cmd == "rrun":
-            self.direction = ("WDR" if self.direction == "INF"
+            self.direction = (["WDR", "INF"][self.direction == "WDR"]
+                              if self.direction in ("INF", "WDR")
                               else "INF")
             self.running = True
         elif cmd == "stop":
@@ -96,7 +99,7 @@ class FakeP11:
                               ".", f1, "."])
             lines = [f"{rate_fl} 1000 {int(self.disp_fl)} {flags}"]
 
-        # 2. dopiero TERAZ prompt — stan PO komendzie
+        # 2. only NOW the prompt — the state AFTER the command
         if self.stall:
             prompt = "*"
         elif self.running:
@@ -118,7 +121,7 @@ def pump():
 
 
 def test_parse_ttime():
-    """Oba formaty manuala + garbage."""
+    """Both manual formats + garbage."""
     assert parse_ttime("3600 seconds") == 3600.0
     assert parse_ttime("45.5 seconds") == 45.5
     assert parse_ttime("1 second") == 1.0
@@ -137,14 +140,14 @@ def test_identify(pump):
     assert not t.echo
     assert d._diameter == 14.43 and d._target is None
     assert d._target_time is None
-    assert d._force == 30.0                    # z pompy, nie domyślny
+    assert d._force == 30.0                    # from the pump, not default
     assert d._rate == 90.0 and d._rate_unit == "mL/h"
     assert abs(d._min_ml_h - 1.503e-3) < 1e-6
     assert abs(d._max_ml_h - 1561.2) < 1e-6
 
 
 def test_set_rate_dual(pump):
-    """2. Jedna wartość GUI -> irate + wrate; µL/μ normalizacja."""
+    """2. One GUI value -> irate + wrate; µL/μ normalization."""
     d, t = pump
     d.query_version()
     d.execute(Op.SET_RATE, value=250, unit="mL/h")
@@ -154,7 +157,7 @@ def test_set_rate_dual(pump):
 
 
 def test_validate_rate_from_lim(pump):
-    """3. Walidacja z 'irate lim'."""
+    """3. Validation from 'irate lim'."""
     d, t = pump
     d.query_version()
     assert d.validate_rate(26.0, "mL/min") is None
@@ -164,7 +167,7 @@ def test_validate_rate_from_lim(pump):
 
 
 def test_start_and_direction_in_run(pump):
-    """4. START w INF; zmiana kierunku w biegu przez rrun."""
+    """4. START in INF; direction change in a run via rrun."""
     d, t = pump
     d.query_version()
     d.execute(Op.START)
@@ -174,10 +177,11 @@ def test_start_and_direction_in_run(pump):
 
 
 def test_poll_status(pump):
-    """5. POLL: status + dispensed z fL + cache (rate jawnie ustawiony)."""
+    """5. POLL: status + dispensed from fL + cache (rate set
+    explicitly)."""
     d, t = pump
     d.query_version()
-    d.execute(Op.SET_RATE, value=120, unit="mL/h")   # kontekst jawnie
+    d.execute(Op.SET_RATE, value=120, unit="mL/h")   # explicit context
     d.execute(Op.START)
     d.execute(Op.SET_DIRECTION, direction="WDR")
     st = d.poll()
@@ -188,21 +192,21 @@ def test_poll_status(pump):
 
 
 def test_stop_and_idle_direction(pump):
-    """6. STOP; kierunek na postoju = tylko cache (bez komendy)."""
+    """6. STOP; direction at idle = cache only (no command)."""
     d, t = pump
     d.query_version()
     d.execute(Op.START)
     d.execute(Op.STOP)
     assert t.sent[-1] == "stop" and not d._running
     d.execute(Op.SET_DIRECTION, direction="INF")
-    assert t.sent[-1] == "stop"          # NIC nie poszło
+    assert t.sent[-1] == "stop"          # NOTHING was sent
     d.execute(Op.START)
     assert t.sent[-1] == "irun"
     d.execute(Op.STOP)
 
 
 def test_target_volume(pump):
-    """7. Target volume: mL, µL, 0 = praca ciągła."""
+    """7. Target volume: mL, µL, 0 = continuous."""
     d, t = pump
     d.query_version()
     d.execute(Op.SET_TARGET_VOLUME, volume=12.5, unit="mL")
@@ -214,22 +218,24 @@ def test_target_volume(pump):
 
 
 def test_target_time(pump):
-    """7b. Target time: set/odczyt w obu formatach; bez zjadania '01:'."""
+    """7b. Target time: set/read in both formats; without eating
+    the '01:'."""
     d, t = pump
     d._req("echo off")
     d.execute(Op.SET_TARGET_TIME, seconds=90)
     assert t.sent[-1] == "ttime 90" and d._target_time == 90.0
     d._sync_target()
-    assert d._target_time == 90.0        # odczyt: '90 seconds'
+    assert d._target_time == 90.0        # read: '90 seconds'
     t.ttime_s = 5400.0
     d._sync_target()
-    assert d._target_time == 5400.0     # odczyt: '01:30:00'
+    assert d._target_time == 5400.0     # read: '01:30:00'
     body, _ = d._req("ttime")
-    assert body == ["01:30:00"]          # regresja: nie prefiks adresu
+    assert body == ["01:30:00"]          # regression: not an address prefix
 
 
 def test_diameter_resync(pump):
-    """8. Średnica + re-sync (rate/target/limits); force NIE zależne."""
+    """8. Diameter + re-sync (rate/target/limits); force NOT
+    affected."""
     d, t = pump
     d.query_version()
     t.ttime_s = 90.0
@@ -237,21 +243,21 @@ def test_diameter_resync(pump):
     assert t.sent[-5:] == ["diameter 20", "irate", "tvolume", "ttime",
                            "irate lim"]
     assert d._diameter == 20.0
-    assert d._force == 30.0             # force nietknięte przez DIA
+    assert d._force == 30.0             # force untouched by DIA
 
 
 def test_diameter_resyncs_rate_cache(pump):
-    """8b. Cache rate odświeżany z pompy po DIA."""
+    """8b. The rate cache refreshed from the pump after DIA."""
     d, t = pump
     d.query_version()
-    d.execute(Op.SET_RATE, value=120000, unit="µL/h")   # fake trzyma to
-    d._rate = 250.0                                    # "zmyślony" cache
+    d.execute(Op.SET_RATE, value=120000, unit="µL/h")   # the fake keeps it
+    d._rate = 250.0                                    # a "made-up" cache
     d.execute(Op.SET_DIAMETER, mm=26.59)
-    assert d._rate == 120.0            # 120000 µL/h -> sync z pompy
+    assert d._rate == 120.0            # 120000 µL/h -> synced from the pump
 
 
 def test_force(pump):
-    """9. Force: set z walidacją, odczyt z pompy."""
+    """9. Force: set with validation, read from the pump."""
     d, t = pump
     d.query_version()
     d.execute(Op.SET_FORCE, percent=45)
@@ -263,7 +269,7 @@ def test_force(pump):
 
 
 def test_clear_dispensed(pump):
-    """10. Zerowanie liczników."""
+    """10. Zeroing the counters."""
     d, t = pump
     d.query_version()
     d.execute(Op.CLEAR_DISPENSED)
@@ -271,7 +277,8 @@ def test_clear_dispensed(pump):
 
 
 def test_stall(pump):
-    """11. Stall: prompt '*' + flaga S -> alarm, bieg stop."""
+    """11. Stall: prompt '*' + the S flag -> alarm, the run
+    stops."""
     d, t = pump
     d.query_version()
     t.stall = True
@@ -283,7 +290,7 @@ def test_stall(pump):
 
 
 def test_command_error():
-    """12. Błąd komendy -> PumpCommandError z treścią."""
+    """12. A command error -> PumpCommandError with the content."""
     class BadP11(FakeP11):
         def request(self, frame, **kw):
             return b"\nCommand error:\nUnknown command\n:\r"

@@ -506,6 +506,10 @@ class PumpWindow(QWidget):
                     self.disp_label, self.est_label):
             lbl.setText("—")
         self.version_label.setText("")
+        # the model label never got the real name — a Designer
+        # placeholder ("Pompa Demo") sat there forever (found
+        # during the i18n sweep)
+        self.model_label.setText(caps.name)
         self.disp_hdr.setText(self.tr("from pump"))
         self.est_hdr.setText(self.tr("estimate"))
         self.disp_row_hdr.setText(self.tr("Dispensed:"))

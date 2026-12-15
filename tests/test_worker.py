@@ -1,9 +1,9 @@
-"""Testy PumpWorker — przeniesione wprost z __main__.
+"""PumpWorker tests — ported from __main__.
 
-FaultyDemo jako klasa modułowa; każdy test świeży worker
-(swoje listy, swój driver — zero dzielenia stanu).
-DirectConnection: sloty wykonują się w wątku emitującym
-(worker) — bez pętli zdarzeń w wątku głównym.
+FaultyDemo as a modular class; every test gets a fresh worker
+(its own lists, its own driver — zero shared state).
+DirectConnection: the slots run in the emitting thread (the
+worker) — no event loop needed in the main thread.
 """
 
 from __future__ import annotations
@@ -26,26 +26,26 @@ class FaultyDemo(DemoDriver):
         super().__init__(*a, **kw)
         self.fault_mode = None
         self._n = 0
-        self.pause_polls = False          # SAF-test: wstrzymanie wymian
+        self.pause_polls = False          # SAF test: suspend exchanges
 
     def poll(self):
         if self.pause_polls:
             return None
         if self.fault_mode == "timeout":
             self.fault_mode = None
-            return None                  # pojedyncza cisza
+            return None                  # a single silence
         if self.fault_mode == "timeout3":
             self._n += 1
             if self._n >= 3:
                 self.fault_mode = None
                 self._n = 0
-            return None                  # cisza 3 razy z rzędu
+            return None                  # silence 3 times in a row
         return super().poll()
 
     def execute(self, op, **kw):
         if self.fault_mode == "transport":
             self.fault_mode = None
-            raise TransportError("testowy pad portu")
+            raise TransportError("test port failure")
         return super().execute(op, **kw)
 
 
@@ -59,7 +59,8 @@ def _wait_for(cond, timeout: float = 3.0) -> bool:
 
 
 class WorkerHarness:
-    """Worker + słuchacze (DirectConnection) + wątek — świeże per test."""
+    """Worker + listeners (DirectConnection) + thread — fresh per
+    test."""
 
     def __init__(self):
         self.driver = FaultyDemo()
@@ -151,18 +152,18 @@ def test_clean_shutdown(wh):
 
 
 def test_saf_gap_stats(wh):
-    """SAF: max_gap to MAXIMUM gapów — test wymusza JAWNY gap
-    (wstrzymanie pollowania), nie liczy na akumulację (poll co
-    poll_period daje ~stały gap — max nie rośnie)."""
+    """SAF: max_gap is the MAXIMUM over gaps — the test forces an
+    EXPLICIT gap (polling suspended); it does not rely on
+    accumulation (polling every poll_period gives a ~constant gap —
+    the max does not grow)."""
     assert _wait_for(lambda: len(wh.got_status) >= 2)
     g1 = wh.worker.max_gap_s
-    assert g1 > 0.0                        # już zmierzone (identyfikacja/polle)
+    assert g1 > 0.0                        # already measured (identify/polls)
 
-    # wymuś gap > obecne maksimum: zatrzymaj wypychanie na chwilę
-    # — worker śpi w _probe/reconnect? Nie: najprościej zablokuj
-    # kolejkę TIMEOUTem? — nie: przerwij poll przez pause w driverze:
-    wh.driver.pause_polls = True          # FakeDriver musi to wspierać
-    time.sleep(0.3)                        # cisza 300 ms > poll_period
+    # force a gap > the current maximum: suspend exchanges for a
+    # moment — simplest via the driver's pause_polls:
+    wh.driver.pause_polls = True          # FaultyDemo must support this
+    time.sleep(0.3)                        # 300 ms of silence > poll_period
     wh.driver.pause_polls = False
     assert _wait_for(lambda: wh.worker.max_gap_s > g1, timeout=2.0)
-    assert wh.worker.max_gap_s >= 0.3 - 0.05   # realnie zmierzony gap
+    assert wh.worker.max_gap_s >= 0.3 - 0.05   # a really measured gap

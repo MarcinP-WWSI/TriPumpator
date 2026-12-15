@@ -1,15 +1,19 @@
-"""Transport szeregowy: port COM -> przejściówka USB->RS-232 -> pompa.
+"""Serial transport: COM port -> a USB-to-RS-232 adapter -> the
+pump.
 
-Warstwa celowo nie zna żadnego protokołu pompy: terminator, baud i
-parametry ramki (8N1 itd.) podaje driver przy tworzeniu transportu.
+The layer deliberately knows no pump protocol: the terminator,
+baud and frame parameters (8N1 etc.) are given by the driver when
+the transport is created.
 
-Umowa z warstwą wyżej (driver):
-    request(frame) -> bytes   pełna odpowiedź z terminatorem
-    request(frame) -> None    brak odpowiedzi w czasie timeoutu
-    request(frame) -> rzuca TransportError   port martwy (USB wypięty,
-                                             zajęty przez inny proces)
+Contract with the layer above (the driver):
+    request(frame) -> bytes   the full response with the terminator
+    request(frame) -> None    no response within the timeout
+    request(frame) -> raises TransportError  the port is dead (USB
+                                             unplugged, held by
+                                             another process)
 
-Wołany wyłącznie z wątku roboczego pompy (blokujące I/O jest OK).
+Called exclusively from the pump's worker thread (blocking I/O is
+OK).
 """
 
 from __future__ import annotations
@@ -21,11 +25,12 @@ import serial
 
 
 class TransportError(Exception):
-    """Port szeregowy nieaktywny — wymaga reopen() lub decyzji użytkownika."""
+    """The serial port is inactive — needs reopen() or a user
+    decision."""
 
 
 class SerialTransport:
-    """Jeden port COM. Jedna pompa. Blokujący request/response."""
+    """One COM port. One pump. A blocking request/response."""
 
     def __init__(
         self,
@@ -34,7 +39,7 @@ class SerialTransport:
         bytesize: int = serial.EIGHTBITS,
         parity: str = serial.PARITY_NONE,
         stopbits: float = serial.STOPBITS_ONE,
-        terminator: bytes = b"\x03",   # AL-1000: ETX; model B/C: co innego
+        terminator: bytes = b"\x03",   # AL-1000: ETX; model B/C: other
         timeout: float = 1.0,
         write_timeout: float = 1.0,
     ):
@@ -51,17 +56,19 @@ class SerialTransport:
 
     def request(self, frame: bytes, terminator: bytes | None = None,
                 until=None) -> bytes | None:
-        """Wyślij ramkę, zbierz odpowiedź.
+        """Send a frame, collect the response.
 
-        Dwa tryby (wybiera driver modelu):
-          terminator (domyślny z konstruktora): odpowiedź domknięta
-            sekwencją bajtów — ramka ramkowa (AL-1000: ETX).
-          until: callable(data: bytes) -> bool — czytanie do spełnienia
-            warunku na całym buforze (Pump 11: ostatnia linia = prompt).
-            until ma priorytet nad terminatorem.
+        Two modes (the model driver chooses):
+          terminator (the constructor default): the response is
+            closed by a byte sequence — a framed protocol
+            (AL-1000: ETX).
+          until: callable(data: bytes) -> bool — read until the
+            condition holds on the whole buffer (Pump 11: the last
+            line = a prompt). until takes priority over the
+            terminator.
 
-        None = cisza w ramach timeoutu (pompa zajęta / zły tryb).
-        TransportError = port nieżywy (USB wypięty).
+        None = silence within the timeout (pump busy / wrong mode).
+        TransportError = the port is dead (USB unplugged).
         """
         term = terminator or self.terminator
         deadline = time.monotonic() + self._timeout
@@ -84,10 +91,10 @@ class SerialTransport:
                     return None
                 buf += chunk
         except serial.SerialException as e:
-            raise TransportError(f"port {self.port} nieaktywny: {e}") from e
+            raise TransportError(f"port {self.port} inactive: {e}") from e
 
     def reopen(self) -> None:
-        """Spróbuj wskrzesić port (po wypięciu/wpięciu USB)."""
+        """Try to revive the port (after a USB unplug/replug)."""
         try:
             self._ser.close()
         except serial.SerialException:
@@ -110,22 +117,24 @@ class SerialTransport:
         self.close()
 
 
-# ------------------------------------------------------------------ narzędzie
+# ------------------------------------------------------------------ tool
 if __name__ == "__main__":
-    # Test kabla/pompy w duchu "Getting Started With RS-232" z manuala:
-    #   uv run core/transport/serial.py COM3        (adres 0, 19200)
-    #   uv run core/transport/serial.py /dev/ttyUSB0 9600 1
-    # wysyła VER pod wskazany adres i pokazuje surową + sparsowaną odpowiedź.
+    # A cable/pump test in the spirit of "Getting Started With
+    # RS-232" from the manual:
+    #   uv run core/transport/serial_port.py COM3      (address 0, 19200)
+    #   uv run core/transport/serial_port.py /dev/ttyUSB0 9600 1
+    # sends VER to the given address and prints the raw + parsed
+    # response.
     from core.transport.protocol_al1000 import (
         AL1000CommError, build_command, parse_response,
     )
     import serial.tools.list_ports
 
     if len(sys.argv) < 2:
-        print("porty COM w systemie:")
+        print("system COM ports:")
         for p in serial.tools.list_ports.comports():
             print(f"  {p.device}  {p.description}")
-        print("użycie: serial_port.py <PORT> [BAUD] [ADRES]")
+        print("usage: serial_port.py <PORT> [BAUD] [ADDR] [CMD]")
         sys.exit(0)
 
     port = sys.argv[1]
@@ -139,14 +148,14 @@ if __name__ == "__main__":
         with SerialTransport(port, baudrate=baud) as t:
             reply = t.request(frame)
     except (TransportError, serial.SerialException) as e:
-        sys.exit(f"BŁĄD PORTU: {e}")
+        sys.exit(f"PORT ERROR: {e}")
 
     if reply is None:
-        sys.exit("brak odpowiedzi (sprawdź: adres, baud, kabel, zasilanie)")
+        sys.exit("no response (check: address, baud, cable, power)")
     print(f"<- {reply!r}")
     try:
         r = parse_response(reply)
-        print(f"   adres={r.address} status={r.status} ({r.status_text})"
-              f"  data={r.data!r}")
+        print(f"   address={r.address} status={r.status} "
+              f"({r.status_text})  data={r.data!r}")
     except AL1000CommError as e:
-        sys.exit(f"odpowiedź nie przechodzi parsowania: {e}")
+        sys.exit(f"the response fails parsing: {e}")

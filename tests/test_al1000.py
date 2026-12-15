@@ -1,7 +1,8 @@
-"""Testy AL1000Driver — przeniesione wprost z __main__ (12 scenariuszy).
+"""AL1000Driver tests — ported from __main__ (12 scenarios + the
+idempotent STOP + Safe Mode).
 
-FakeTransport jako FABRYKA (fixture) — świeża instancja per test;
-lekcje z epopei: stan współdzielony między testami = pad w drugim.
+FakeTransport as a FACTORY (fixture) — a fresh instance per test;
+the epics lesson: state shared between tests = a pad in the second.
 """
 
 from __future__ import annotations
@@ -14,22 +15,22 @@ from core.transport.protocol_al1000 import STX, ETX
 
 
 class FakeTransport:
-    """Minimalny AL-1000 do testów drivera w izolacji (identyczny z
-    poprzednim blokiem __main__ — bez zmian zachowania)."""
+    """A minimal AL-1000 for driver tests in isolation (identical
+    to the old __main__ block — behavior unchanged)."""
 
     def __init__(self):
         self.sent, self.running = [], False
         self.direction = "INF"
         self.diameter = 14.43
-        self.target = 10.5          # mL (fake raportuje zawsze ML)
+        self.target = 10.5          # mL (the fake always reports ML)
         self.disp = {"I": 0.500, "W": 0.200}
         self.alarm_next = False
-        self.saf_next = None  # A?T na żądanie (symulacja SAF)
-        self.saf = 10  # domyślny SAF pompy (query zwraca)
+        self.saf_next = None  # A?T on demand (a SAF simulation)
+        self.saf = 10  # the fake pump's default SAF (query returns it)
 
     def request(self, frame):
         text = frame.decode("ascii").strip()
-        assert text.startswith("0"), f"zły adres: {text!r}"
+        assert text.startswith("0"), f"bad address: {text!r}"
         cmd = text[1:]
         self.sent.append(cmd)
 
@@ -43,7 +44,7 @@ class FakeTransport:
             return r("?S", status="A")
         if self.saf_next is not None:
             self.saf_next = None
-            return r("?T", status="A")  # A?T: timeout komunikacji SAF
+            return r("?T", status="A")  # A?T: SAF comms timeout
         if cmd == "":
             return r(status=st)
         if cmd == "VER":
@@ -68,7 +69,7 @@ class FakeTransport:
             return r(status="I")
         if cmd == "STP":
             if not self.running:
-                # prawdziwy AL-1000: STP na stojącej pompie -> ?NA
+                # the real AL-1000: STP on a standing pump -> ?NA
                 return (bytes([STX]) + b"0S?NA" + bytes([ETX]))
             self.running = False
             return r(status="S")
@@ -82,29 +83,29 @@ class FakeTransport:
             self.disp["I"] = 0.0
         if cmd == "CLD WDR":
             self.disp["W"] = 0.0
-        return r(status=st)             # RAT itd. — akceptacja
+        return r(status=st)             # RAT etc. — accepted
 
 
 @pytest.fixture
 def pump():
-    """Świeży driver+fake per test."""
+    """A fresh driver+fake per test."""
     t = FakeTransport()
     return AL1000Driver(t), t
 
 
 def test_identify(pump):
-    """1. VER + sync DIR/DIA/SAF/VOL (cache dla GUI)."""
+    """1. VER + sync DIR/DIA/SAF/VOL (a cache for the GUI)."""
     d, t = pump
     assert d.query_version() == "NEAL1000V2.2"
     assert t.sent == ["VER", "DIR", "DIA", "SAF", "VOL"]
     assert d._direction == "INF"
     assert d._diameter == 14.43
     assert d._target_volume == 10.5 and d._vol_unit == "mL"
-    assert d._safety_timeout == 10  # SAF z syncu
+    assert d._safety_timeout == 10  # SAF from the sync
 
 
 def test_number_format():
-    """3. Format liczb: max 4 cyfry, max 3 po kropce."""
+    """3. Number format: max 4 digits, max 3 after the dot."""
     assert _fmt(0.033) == "0.033" and _fmt(1000) == "1000"
     for bad in (12345, 9999.9, -1):
         with pytest.raises(PumpCommandError):
@@ -112,7 +113,8 @@ def test_number_format():
 
 
 def test_dia_set_resyncs_vol(pump):
-    """4. DIA set: cache średnicy + odświeżenie VOL z pompy."""
+    """4. DIA set: the diameter cache + a VOL refresh from the
+    pump."""
     d, t = pump
     d.query_version()
     d.execute(Op.SET_DIAMETER, mm=14.43)
@@ -121,7 +123,7 @@ def test_dia_set_resyncs_vol(pump):
 
 
 def test_target_volume_units(pump):
-    """5. Target w µL; 0 = praca ciągła."""
+    """5. Target in µL; 0 = continuous."""
     d, t = pump
     d.query_version()
     st = d.execute(Op.SET_TARGET_VOLUME, volume=500, unit="µL")
@@ -135,7 +137,7 @@ def test_target_volume_units(pump):
 
 
 def test_validate_rate_appendix_a(pump):
-    """6. Limity wg Appendix A (Ø14.43)."""
+    """6. Limits per Appendix A (Ø14.43)."""
     d, t = pump
     d.query_version()
     assert d.validate_rate(370.0, "mL/h") is None
@@ -145,7 +147,8 @@ def test_validate_rate_appendix_a(pump):
 
 
 def test_poll_status(pump):
-    """7. Poll: bieg + dispensed + średnica z cache (bieg jawnie)."""
+    """7. Poll: run + dispensed + diameter from cache (explicit
+    run)."""
     d, t = pump
     d.query_version()
     d.execute(Op.START)
@@ -156,26 +159,41 @@ def test_poll_status(pump):
 
 
 def test_alarm_blocks_command_not_safety(pump):
-    """8. Zwykły alarm (stall): blokuje komendę, NIE jest safety fault."""
+    """8. An ordinary alarm (stall): blocks the command, is NOT a
+    safety fault."""
     d, t = pump
     d.query_version()
     d.execute(Op.START)
     t.alarm_next = True
-    # alarm_next konsumuje PIERWSZĄ ramkę — SET_RATE/RAT (bez pary
-    # SAF), bo STOP to para "SAF 0"+STP i alarm zjadałby SAF-0, nie STP
+    # alarm_next consumes the FIRST frame — SET_RATE/RAT (no SAF
+    # pair), because STOP is the pair "SAF 0"+STP and the alarm
+    # would eat the SAF-0, not the STP
     st = d.execute(Op.SET_RATE, value=300, unit="mL/h")
-    assert st.alarm == "S" and st.running is False  # RAT zablokowany
-    assert t.running  # pompa dalej pompuje
-    assert st.safety_fault is False  # zwykły alarm ≠ safety fault
-    st = d.poll()  # DIS potwierdza alarm
+    assert st.alarm == "S" and st.running is False  # RAT blocked
+    assert t.running  # the pump keeps pumping
+    assert st.safety_fault is False  # an ordinary alarm ≠ a safety fault
+    st = d.poll()  # DIS confirms the alarm is gone
     assert st.alarm is None and st.running
     assert st.safety_fault is False
 
 
+def test_stop_idempotent(pump):
+    """STP on a pump that is not running -> [NA] swallowed; STOP
+    returns the DIS-confirmed status, no AWARIA."""
+    d, t = pump
+    d.query_version()
+    t.running = False            # never started / target reached (T)
+    st = d.execute(Op.STOP)
+    assert st.running is False
+    assert t.sent[-2:] == ["STP", "DIS"]
+    # and on a running pump STP still stops the old way:
+    t.running = True
+    st = d.execute(Op.STOP)
+    assert st.running is False and t.sent[-1] == "STP"
 
 
 def test_command_error_raises():
-    """10. Błąd komendy -> wyjątek z kodem."""
+    """10. A command error -> an exception with the code."""
     class _BadTransport(FakeTransport):
         def request(self, frame):
             return bytes([STX]) + b"0S?NA" + bytes([ETX])
@@ -187,44 +205,46 @@ def test_command_error_raises():
 
 
 def test_caps_declarative():
-    """11. Deklaratywne: target czasu i siły — brak w protokole AL-1000."""
+    """11. Declarative: time target and force — absent from the
+    AL-1000 protocol."""
     assert AL1000Driver.capabilities.target_time is False
     assert AL1000Driver.capabilities.force_setting is False
 
 
-# @pytest.mark.xfail(reason="SAF wycofany: SAF>0 = Safe Mode (CRC); "
-#                          "wróci z protocol_al1000_safe.py (plan A)",
+# @pytest.mark.xfail(reason="SAF withdrawn: SAF>0 = Safe Mode (CRC); "
+#                          "returns with protocol_al1000_safe (plan A)",
 #                    strict=True)
 def test_saf_arming_removed(pump):
-    """RAT C w biegu zostaje (to nie SAF) — ale uzbrajanie przy
-    RUN/STOP/PUR wycofane: czyste RUN/STP/PUR bez SAF."""
+    """RAT C in a run stays (that is not SAF) — but the arming at
+    RUN/STOP/PUR is withdrawn: clean RUN/STP/PUR without SAF."""
     d, t = pump
     d.query_version()
     d.execute(Op.SET_RATE, value=250, unit="mL/h")
     d.execute(Op.START)
-    assert t.sent[-1] == "RUN"          # NIE "SAF 10" + "RUN"
+    assert t.sent[-1] == "RUN"          # NOT "SAF 10" + "RUN"
     d.execute(Op.SET_RATE, value=125.5, unit="μL/min")
     assert t.sent[-1] == "RAT C 125.5 UM"
     d.execute(Op.STOP)
-    assert t.sent[-1] == "STP"          # NIE "SAF 0" + "STP"
+    assert t.sent[-1] == "STP"          # NOT "SAF 0" + "STP"
+
 
 def test_safe_mode_roundtrip():
-    """Safe Mode w driverze: ramki CRC, SAF uzbrojony przy RUN,
-    rozbrojony przy STOP (gramatyka golden-testem producenta)."""
+    """Safe Mode in the driver: CRC frames, SAF armed at RUN,
+    disarmed at STOP (the producer's golden-tested grammar)."""
     from core.transport.protocol_al1000_safe import (
         build_safe_command, crc16_ccitt, STX as SSTX,
         ETX as SETX,
     )
 
     class SafeFake:
-        """Transport Safe: zapisuje komendy (dekrystalizuje je do
-        tekstu), odpowiada w gramatyce Safe (z CRC)."""
+        """A Safe transport: records the commands (decrypted to
+        text), answers in the Safe grammar (with CRC)."""
         def __init__(self):
             self.sent = []
             self.running = False
 
         def request(self, frame, terminator=None, until=None):
-            # dekoduj komendę: data = frame[2:-3]
+            # decode the command: data = frame[2:-3]
             text = frame[2:-3].decode("ascii").strip()
             self.sent.append(text)
             data = self._reply_for(text)
@@ -260,17 +280,3 @@ def test_safe_mode_roundtrip():
     assert t.sent[-2:] == ["SAF 10", "RUN"]
     d.execute(Op.STOP)
     assert t.sent[-2:] == ["SAF 0", "STP"]
-
-def test_stop_idempotent(pump):
-    """STP na pompie, która już nie biegnie -> [NA] zjedzone;
-    STOP zwraca potwierdzony status DIS, bez AWARII."""
-    d, t = pump
-    d.query_version()
-    t.running = False            # pompa nigdy nie ruszyła / target T
-    st = d.execute(Op.STOP)
-    assert st.running is False
-    assert t.sent[-2:] == ["STP", "DIS"]
-    # a na biegnącej pompie STP nadal zatrzymuje po staremu:
-    t.running = True
-    st = d.execute(Op.STOP)
-    assert st.running is False and t.sent[-1] == "STP"

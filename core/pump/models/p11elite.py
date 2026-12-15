@@ -1,22 +1,30 @@
-"""Driver Harvard Apparatus Pump 11 Elite (manual 5420-002 Rev 1.0).
+"""Harvard Apparatus Pump 11 Elite driver (manual 5420-002 Rev 1.0).
 
-Łącze: natywny USB Type B (wirtualny COM, sterownik Harvard USB-CDC
-z dołączonej płyty) — adres pompy 0, bez prefiksów. Protokół linii
-z promptami (patrz core/transport/protocol_p11.py); transport wołany
-z until=response_complete zamiast terminatora.
+Link: the native USB Type B (a virtual COM via the Harvard USB-CDC
+driver from the bundled board) — pump address 0, no prefixes. A
+line protocol with prompts (see core/transport/protocol_p11.py);
+the transport is called with until=response_complete instead of a
+terminator.
 
-Ograniczenia modelu odwzorowane w capabilities (GUI dostosowuje się
-samo): brak purge, tvolume/ttime w mL/µL/s. GUI ma JEDNO pole rate,
-pompa dwie stawki (irate/wrate) — driver ustawia obie tą samą.
+The model's limitations are mirrored in capabilities (the GUI
+adapts itself): no purge, tvolume/ttime in mL/µL/s. The GUI has
+ONE rate field, the pump two rates (irate/wrate) — the driver sets
+both to the same value.
 
-Zmiana średnicy kasuje rate/tvolume w pompie (limity zależą od
-strzykawki) — po SET_DIAMETER cache odświeżany z pompy. Force jest
-od średnicy niezależne.
+Changing the diameter wipes rate/tvolume on the pump (the limits
+depend on the syringe) — after SET_DIAMETER the caches are
+refreshed from the pump. Force is diameter-independent.
+
+User-facing error texts go through QCoreApplication.translate with
+the "p11" context — static and thread-safe. Protocol tokens
+("Command error", prompts) are never translated.
 """
 
 from __future__ import annotations
 
 import re
+
+from PyQt6.QtCore import QCoreApplication
 
 from core.pump.base import (
     BasePumpDriver, Op, PumpCapabilities, PumpCommandError, PumpStatus,
@@ -25,20 +33,23 @@ from core.pump.base import (
 from core.transport.protocol_p11 import (
     GUI_RATE_TO_P11, GUI_VOL_TO_P11, VOL_LETTER_TO_GUI, parse_rate,
     parse_status_line, prompt_of, response_complete, split_lines,
-    strip_addr_data,
 )
 
-FL_TO_ML = 1e-12          # 1 mL = 1e12 fL (status raportuje femtolitry)
+FL_TO_ML = 1e-12          # 1 mL = 1e12 fL (status reports femtoliters)
 FL_S_TO_ML_H = 3.6e-9    # fL/s -> mL/h
 
 _HMS = re.compile(r"^(\d{1,2}):(\d{1,2}):(\d{1,2})$")
 _SECONDS = re.compile(r"^([\d.]+)\s*seconds?$")
 
 
-def parse_ttime(text: str) -> float | None:
-    """Odpowiedź TTIME -> sekundy; oba formaty manuala.
+def _tr(text: str) -> str:
+    return QCoreApplication.translate("p11", text)
 
-    '# seconds' albo '##:##:##'. None gdy nie sparsowano.
+
+def parse_ttime(text: str) -> float | None:
+    """A TTIME response -> seconds; both manual formats.
+
+    '# seconds' or '##:##:##'. None when unparseable.
     """
     t = text.strip()
     if m := _HMS.match(t):
@@ -58,27 +69,28 @@ class P11EliteDriver(BasePumpDriver):
         name="Harvard Pump 11 Elite",
         rate_units=("mL/h", "mL/min", "µL/h", "µL/min"),
         rate_min=0.0,
-        rate_max=float("inf"),      # limity z 'irate lim' — zależne od strzykawki
+        rate_max=float("inf"),      # limits from 'irate lim' — per syringe
         directions=("INF", "WDR"),
         volume_units=("mL", "µL"),
         target_volume=True,
         target_time=True,  # ttime / cttime
-        dispensed_query=True,  # status raportuje objętość w fL
-        purge=False,  # protokół nie ma odpowiednika purge
+        dispensed_query=True,  # status reports the volume in fL
+        purge=False,  # the protocol has no purge equivalent
         diameter_setting=True,
         diameter_range=(0.103, 50.0),
-        force_setting=True,         # komenda FORCE (1-100%)
+        force_setting=True,         # the FORCE command (1-100%)
         force_range=(1.0, 100.0),
         set_rate_while_running=True,
     )
 
-    # USB-CDC: baudrate bez znaczenia; dla opcji RJ-11 wg pompy
+    # USB-CDC: the baudrate is irrelevant; for the RJ-11 option per
+    # the pump
     TRANSPORT_CONF = {
         "baudrate": 19200,
         "bytesize": 8,
         "parity": "N",
         "stopbits": 1,
-        "terminator": b"\r",        # nieużywane: driver woła z until=
+        "terminator": b"\r",        # unused: the driver calls with until=
     }
 
     def __init__(self, transport):
@@ -89,34 +101,37 @@ class P11EliteDriver(BasePumpDriver):
         self._diameter: float | None = None
         self._target: float | None = None
         self._target_unit: str = "mL"
-        self._target_time: float | None = None      # sekundy
-        self._force: float | None = None            # procent
+        self._target_time: float | None = None      # seconds
+        self._force: float | None = None            # percent
         self._rate: float | None = None
         self._rate_unit: str = "mL/h"
         self._min_ml_h: float | None = None
         self._max_ml_h: float | None = None
 
-    # ------------------------------------------------------------ rdzeń
+    # ------------------------------------------------------------ core
 
     def _req(self, cmd: str) -> tuple[list[str], str]:
-        """Komenda -> (linie danych, prompt). Błędy -> PumpCommandError.
+        """A command -> (data lines, prompt). Errors ->
+        PumpCommandError.
 
-        Kierowca mówi do pompy adresem 0 przez USB — odpowiedzi NIE
-        mają prefiksu adresu (manual: przy USB prefiks zbędny), więc
-        żadnego strip_addr_data tutaj: regex prefiksu.
-        myliłby się z linią czasu '01:30:00' (zjadałby '01:').
-        Pumpy z adresem != 0 (łańcuch RS-485) to osobny, przyszły tryb.
+        The driver talks to the pump at address 0 over USB — the
+        responses have NO address prefix (manual: over USB the
+        prefix is unnecessary), hence no strip_addr_data here: the
+        prefix regex would mistake the time line '01:30:00' for one
+        (it would eat the '01:'). Pumps with address != 0 (an
+        RS-485 chain) are a separate future mode.
         """
         data = self.transport.request(cmd.encode("ascii") + b"\r",
                                       until=response_complete)
         if data is None:
-            raise TimeoutError(f"Pump 11: brak odpowiedzi na {cmd!r}")
+            raise TimeoutError(_tr(f"Pump 11: no response to {cmd!r}"))
         lines = split_lines(data)
         prompt = prompt_of(lines[-1]) if lines else None
         if prompt is None:
-            raise PumpCommandError(f"odpowiedź bez promptu: {lines!r}")
+            raise PumpCommandError(
+                _tr(f"response without a prompt: {lines!r}"))
         body = lines[:-1]
-        if body and body[0].lower() == cmd.lower():    # echo USB, gdy włączone
+        if body and body[0].lower() == cmd.lower():    # USB echo, when on
             body = body[1:]
         for i, line in enumerate(body):
             low = line.lower()
@@ -135,16 +150,16 @@ class P11EliteDriver(BasePumpDriver):
         else:                                    # ':' idle, 'T*' target
             self._running, self._stalled = False, False
 
-    # ------------------------------------------------------ identyfikacja
+    # ------------------------------------------------------ identification
 
     def query_version(self) -> str:
         try:
-            self._req("echo off")                 # wyłącz echo USB
+            self._req("echo off")                 # turn off USB echo
         except (TimeoutError, PumpCommandError):
-            pass                                  # starsze firmware — trudno
+            pass                                  # older firmware — so be it
         body, _ = self._req("ver")
         if not body:
-            raise PumpCommandError("brak linii wersji")
+            raise PumpCommandError(_tr("missing version line"))
         self._sync_setup()
         return body[0]
 
@@ -183,7 +198,7 @@ class P11EliteDriver(BasePumpDriver):
             self._force = float(m[1])
 
     def _sync_limits(self) -> None:
-        """'irate lim' -> min/max rate w mL/h (zależne od strzykawki)."""
+        """'irate lim' -> min/max rate in mL/h (syringe-dependent)."""
         body, _ = self._req("irate lim")
         if not body or " to " not in body[0]:
             return
@@ -192,7 +207,7 @@ class P11EliteDriver(BasePumpDriver):
         if lo and hi:
             self._min_ml_h, self._max_ml_h = lo["ml_per_h"], hi["ml_per_h"]
 
-    # ------------------------------------------------------------- operacje
+    # ------------------------------------------------------------- operations
 
     def execute(self, op: Op, **kw) -> PumpStatus:
         match op:
@@ -206,7 +221,7 @@ class P11EliteDriver(BasePumpDriver):
             case Op.SET_RATE:
                 unit = norm_unit(kw.get("unit", "mL/h"))
                 if unit not in GUI_RATE_TO_P11:
-                    raise PumpCommandError(f"nieznana jednostka: {unit}")
+                    raise PumpCommandError(_tr(f"unknown unit: {unit}"))
                 arg = f"{_fmt(float(kw['value']))} {GUI_RATE_TO_P11[unit]}"
                 self._req(f"irate {arg}")
                 _, prompt = self._req(f"wrate {arg}")
@@ -217,18 +232,18 @@ class P11EliteDriver(BasePumpDriver):
             case Op.SET_DIRECTION:
                 d = kw["direction"]
                 if d not in ("INF", "WDR"):
-                    raise PumpCommandError(f"kierunek: {d}")
+                    raise PumpCommandError(_tr(f"direction: {d}"))
                 if self._running:
-                    _, prompt = self._req("rrun")     # bieg w drugą stronę
+                    _, prompt = self._req("rrun")     # reverse direction
                     self._apply_prompt(prompt)
                 else:
-                    self._direction = d               # użyty przy START
+                    self._direction = d               # used at START
             case Op.SET_TARGET_VOLUME:
                 v = float(kw["volume"])
                 if v > 0:
                     unit = norm_unit(kw.get("unit", self._target_unit))
                     if unit not in GUI_VOL_TO_P11:
-                        raise PumpCommandError(f"jednostka: {unit}")
+                        raise PumpCommandError(_tr(f"unit: {unit}"))
                     self._req(f"tvolume {_fmt(v)} {GUI_VOL_TO_P11[unit]}")
                     self._target, self._target_unit = v, unit
                 else:
@@ -246,14 +261,14 @@ class P11EliteDriver(BasePumpDriver):
                 lo, hi = self.capabilities.force_range
                 if not lo <= pct <= hi:
                     raise PumpCommandError(
-                        f"siła poza zakresem {lo:g}-{hi:g}%: {pct:g}")
+                        _tr(f"force out of range {lo:g}-{hi:g}%: {pct:g}"))
                 self._req(f"force {_fmt(pct)}")
                 self._force = pct
             case Op.SET_DIAMETER:
                 self._req(f"diameter {_fmt(float(kw['mm']))}")
                 self._diameter = float(kw["mm"])
-                # zmiana strzykawki KASUJE rate/tvolume w pompie
-                # (limity zależą od strzykawki) — odśwież cache z pompy
+                # a syringe change WIPES rate/tvolume on the pump
+                # (limits are syringe-dependent) — refresh the caches
                 self._sync_rate()
                 self._sync_target()
                 self._sync_limits()
@@ -296,20 +311,20 @@ class P11EliteDriver(BasePumpDriver):
         except TimeoutError:
             return None
 
-    # ------------------------------------------------------------- walidacja
+    # ------------------------------------------------------------- validation
 
     def validate_rate(self, value: float, unit: str) -> str | None:
         unit = norm_unit(unit)
         if unit not in self.capabilities.rate_units:
-            return f"nieobsługiwana jednostka: {unit}"
+            return _tr(f"unsupported unit: {unit}")
         if self._max_ml_h is None:
-            return None               # limity nieznane — pompa rozstrzygnie
+            return None               # limits unknown — the pump decides
         v = self.to_base_unit(value, unit, "mL/h")
         if v is None:
             return None
         if not self._min_ml_h <= v <= self._max_ml_h:
-            return (f"rate {value:g} {unit} poza zakresem pompy: "
-                    f"{self._min_ml_h:.3g}–{self._max_ml_h:.4g} mL/h")
+            return (_tr(f"rate {value:g} {unit} out of the pump range: ")
+                    + f"{self._min_ml_h:.3g}–{self._max_ml_h:.4g} mL/h")
         return None
 
     def _status(self) -> PumpStatus:
