@@ -1,8 +1,7 @@
-"""Testy ProgramatorWindow — przeniesione wprost z __main__ (1–14).
+"""ProgramatorWindow tests — ported from __main__ (1–14).
 
-Fabryki klas modułowe; świeże handl'e per test; qapp wszędzie
-(okna + QTimery runnera).
-"""
+Modular class factories; fresh handles per test; qapp everywhere
+(windows + runner QTimers)."""
 
 from __future__ import annotations
 
@@ -22,7 +21,7 @@ from PyQt6.QtWidgets import QLineEdit
 
 
 class FakeHandle:
-    """Handle zbierający submity; sygnały jak PumpHandle."""
+    """A handle collecting submits; signals like PumpHandle."""
     from PyQt6.QtCore import QObject, pyqtSignal
 
     class _S(QObject):
@@ -64,53 +63,54 @@ def w(qapp, handles):
 
 
 def test_palette_from_registry(w):
-    """1. Paleta = komendy + jedno wejście Warunek…"""
+    """1. Palette = commands + a single Condition… entry."""
     from core.proc.steps import PROC_COMMANDS
     assert w.palette.count() == len(PROC_COMMANDS) + 1
     labels = {w.palette.item(i).text()
               for i in range(w.palette.count())}
-    assert "Start pomp" in labels and "Warunek…" in labels
-    assert "pompa zatrzymana" not in labels    # warunki nie na palecie
+    assert "Start pumps" in labels and "Condition…" in labels
+    assert "pump stopped" not in labels    # conditions not on the palette
     assert w.steps_list.count() == 0
     assert w.run_btn.isEnabled() and not w.stop_btn.isEnabled()
 
 
 def test_add_loop_and_edit_count(w):
-    """2. Pętla: para kroków; edycja licznika."""
+    """2. Loop: a pair of steps; editing the count."""
     w._add_loop()
     assert w.steps_list.count() == 2
-    assert w.steps_list.item(0).text() == "PĘTLA ×2"
-    assert w.steps_list.item(1).text() == "KONIEC PĘTLI"
+    assert w.steps_list.item(0).text() == "LOOP ×2"
+    assert w.steps_list.item(1).text() == "END LOOP"
     w._steps[0] = LoopStartStep(5)
     w._refresh_list(0)
-    assert w.steps_list.item(0).text() == "PĘTLA ×5"
+    assert w.steps_list.item(0).text() == "LOOP ×5"
 
 
 def test_describe_on_list(w):
-    """3. describe kroku na liście (przez _steps)."""
-    w._add_loop()                      # 2 kroki, jak po tescie 2 w __main__
+    """3. describe of a step on the list (via _steps)."""
+    w._add_loop()                      # 2 steps, as after test 2
     w._steps.insert(2, CommandStep(ProcCmd.START, None))
     w._refresh_list(2)
-    assert w.steps_list.item(2).text() == "Start pomp [wszystkie]"
+    assert w.steps_list.item(2).text() == "Start pumps [all]"
 
 
 def test_run_validation_error(w):
-    """4. Walidacja z Run: błąd -> label, runner stoi."""
+    """4. Validation from Run: an error -> label, runner idle."""
     w._steps.insert(3, CommandStep(ProcCmd.SET_FORCE, (1,),
                                    {"percent": 200}))
     w._refresh_list(3)
     w._on_run()
-    assert "zakresem" in w.error_label.text()
+    assert "out of range" in w.error_label.text()
     assert not w._runner.is_running() and w.run_btn.isEnabled()
 
 
 def test_run_full_and_cascade(w, handles):
-    """5. Popraw procedura: START ×5 na obu (pętla), SET_FORCE za nią."""
+    """5. A correct procedure: START ×5 on both (loop), SET_FORCE
+    after it."""
     h1, h2 = handles[1], handles[2]
     w._steps.clear()
     w._steps.extend([
         LoopStartStep(5),
-        CommandStep(ProcCmd.START, None),      # wewnątrz pętli
+        CommandStep(ProcCmd.START, None),      # inside the loop
         LoopEndStep(),
         CommandStep(ProcCmd.SET_FORCE, (1,), {"percent": 50}),
     ])
@@ -121,12 +121,12 @@ def test_run_full_and_cascade(w, handles):
     assert len(starts1) == 5
     starts2 = [op for op, _ in h2.ops if op is Op.START]
     assert len(starts2) == 5
-    assert w.status_label.text() == "zakończono"
+    assert w.status_label.text() == "finished"
     assert w.run_btn.isEnabled() and not w.stop_btn.isEnabled()
 
 
 def test_stop_during_wait(qapp, handles, wait_for):
-    """6. WAIT -> bieg; Stop -> przerwano; przyciski wracają."""
+    """6. WAIT -> running; Stop -> stopped; buttons revert."""
     w2 = ProgramatorWindow(handles)
     w2._steps.append(
         CommandStep(ProcCmd.WAIT, None, {"seconds": 10.0}))
@@ -135,12 +135,12 @@ def test_stop_during_wait(qapp, handles, wait_for):
     assert w2._runner.is_running() and w2.stop_btn.isEnabled()
     assert not w2.run_btn.isEnabled()
     w2._on_stop()
-    assert w2.status_label.text() == "przerwano"
+    assert w2.status_label.text() == "stopped"
     assert w2.run_btn.isEnabled() and not w2.stop_btn.isEnabled()
 
 
 def test_close_stops_runner(qapp, handles, wait_for):
-    """7. Zamknięcie okna w biegu zatrzymuje runnera."""
+    """7. Closing the window while running stops the runner."""
     w3 = ProgramatorWindow(handles)
     w3._steps.append(
         CommandStep(ProcCmd.WAIT, None, {"seconds": 30.0}))
@@ -157,7 +157,7 @@ def test_close_stops_runner(qapp, handles, wait_for):
 
 
 def test_delete_and_move(w):
-    """8. Usuwanie i przesuwanie."""
+    """8. Deleting and moving steps."""
     w._steps.clear()
     w._steps.extend([
         CommandStep(ProcCmd.START, (1,)),
@@ -177,16 +177,17 @@ def test_delete_and_move(w):
 
 
 def test_condition_describe(w):
-    """9. Warunek na liście: describe."""
+    """9. A condition on the list: describe."""
     w._steps.append(
         ConditionStep(CondCmd.STOPPED, 1, timeout_s=60.0))
     w._refresh_list()
     assert w.steps_list.item(w.steps_list.count() - 1).text() == \
-        "Czekaj aż pompa zatrzymana [pompa 1] (max 60 s)"
+        "Wait until pump stopped [pump 1] (max 60 s)"
 
 
 def test_gate_procedure_runs(qapp, handles, wait_for):
-    """10. Procedura z bramką: walidacja + bieg + STOPPED puszczający."""
+    """10. A procedure with a gate: validation + run + STOPPED
+    releasing it."""
     h1b, h2b = handles[1], handles[2]
     wb = ProgramatorWindow({1: handles[1], 2: handles[2]})
     wb._steps.extend([
@@ -196,17 +197,17 @@ def test_gate_procedure_runs(qapp, handles, wait_for):
     ])
     wb._refresh_list(0)
     wb._on_run()
-    assert wb._runner.is_running()          # czeka na bramkę
+    assert wb._runner.is_running()          # waiting on the gate
     h1b._s.status.emit(PumpStatus(running=True))
-    assert wb._runner.is_running()          # pracuje -> czeka
-    h1b._s.status.emit(PumpStatus(running=False))  # spełnione
-    assert h1b.ops[-1] == (Op.STOP, {})     # direct-emit w GUI-wątku
-    assert wb.status_label.text() == "zakończono"
+    assert wb._runner.is_running()          # running -> still waiting
+    h1b._s.status.emit(PumpStatus(running=False))  # met
+    assert h1b.ops[-1] == (Op.STOP, {})     # direct emit in the GUI thread
+    assert wb.status_label.text() == "finished"
     wb.close()
 
 
 def test_persistence_guard(w, tmp_path):
-    """11. Round-trip storage + guard zapisu/wczytywania w biegu."""
+    """11. Storage round-trip + the save/load guard while running."""
     f = tmp_path / "t.proc.json"
     w._steps = [CommandStep(ProcCmd.START, None),
                 ConditionStep(CondCmd.STOPPED, 1, timeout_s=15.0)]
@@ -224,16 +225,16 @@ def test_persistence_guard(w, tmp_path):
     w._on_run()
     assert w._runner.is_running()
     w._on_save()
-    assert "stop procedury" in w.error_label.text()
+    assert "stop the procedure" in w.error_label.text()
     w._on_load()
-    assert "stop procedury" in w.error_label.text()
+    assert "stop the procedure" in w.error_label.text()
     w._on_stop()
     assert not w._runner.is_running()
 
 
 def test_dialogs_result_steps(handles):
-    """12. Dialogi bez exec(): result_step wszystkich typów kroków
-    (regresja crasha 0xC0000409 — zapomniany count_spin)."""
+    """12. Dialogs without exec(): result_step of all step types
+    (regression of the 0xC0000409 crash — a forgotten count_spin)."""
     caps_map = {p: h.capabilities for p, h in handles.items()}
     pids = list(handles)
 
@@ -252,7 +253,10 @@ def test_dialogs_result_steps(handles):
 
     d_cond = _StepDialog(ConditionStep(CondCmd.STOPPED, 1), pids,
                          caps_map)
-    d_cond.cond_combo.setCurrentText("dozowane >=")
+    # switch the condition via item DATA (translation-proof lookup,
+    # like the dialog itself does)
+    d_cond.cond_combo.setCurrentIndex(
+        d_cond.cond_combo.findData(CondCmd.DISPENSED_GE))
     d_cond.cond_value_spin.setValue(2.5)
     d_cond.cond_unit_combo.setCurrentText("mL")
     d_cond.cond_timeout_spin.setValue(30.0)
@@ -265,7 +269,7 @@ def test_dialogs_result_steps(handles):
 
 
 def test_dialogs_meas_and_pump_none(handles):
-    """13. MEAS_START (QLineEdit) i warunki MEAS (pompa None)."""
+    """13. MEAS_START (QLineEdit) and MEAS conditions (pump None)."""
     caps_map = {p: h.capabilities for p, h in handles.items()}
     pids = list(handles)
 
@@ -278,11 +282,11 @@ def test_dialogs_meas_and_pump_none(handles):
     st = d_meas.result_step()
     assert isinstance(st, CommandStep)
     assert st.args["file_path"] == "D:/test.imf"
-    assert d_meas._all_box is None     # needs_pumps=False -> brak combo
+    assert d_meas._all_box is None     # needs_pumps=False -> no combo
 
     d_mcond = _StepDialog(ConditionStep(CondCmd.MEAS_RUNNING, None),
                           pids, caps_map)
-    assert d_mcond.cond_pump_combo.currentData() is None  # pozycja 0
+    assert d_mcond.cond_pump_combo.currentData() is None  # position 0
     st = d_mcond._cond_result_step(d_mcond._step)
     assert st.pump is None and st.cond is CondCmd.MEAS_RUNNING
     d_mcond.cond_timeout_spin.setValue(45.0)
@@ -291,7 +295,7 @@ def test_dialogs_meas_and_pump_none(handles):
 
 
 def test_tool_flag(qapp, handles):
-    """14. Programator też Tool window (opcja B — tylko Tool, BEZ
-    StaysOnTopHint: ustalenie z etapu z-order)."""
+    """14. Programator is a Tool window too (option B — Tool only,
+    WITHOUT StaysOnTopHint: the z-order stage decision)."""
     w2 = ProgramatorWindow(handles)
     assert bool(w2.windowFlags() & Qt.WindowType.Tool)

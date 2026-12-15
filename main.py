@@ -1,10 +1,14 @@
-"""TriPumpator — wejście aplikacji.
+"""TriPumpator — application entry point.
 
-Pętla pracy: okno wyboru -> sesja (okna pomp + panel główny) ->
-po zakończeniu sesji powrót do okna wyboru. Jedyna droga wyjścia
-z aplikacji: anulowanie okna wyboru — dlatego QuitOnLastWindowClosed
-jest wyłączone (zamknięcie okien nie może zostawiać działających
-wątków roboczych).
+Work loop: selection window -> session (pump windows + main panel)
+-> back to the selection window after the session ends. The only
+exit path from the app: cancelling the selection window — hence
+QuitOnLastWindowClosed is OFF (closing windows must never leave
+worker threads running).
+
+Localization: English is the source language; a translation
+catalog (i18n/tripumpator_<lang>.qm) is loaded when the
+"language" setting asks for one and the file exists.
 """
 
 from __future__ import annotations
@@ -13,17 +17,37 @@ import os
 import sys
 import traceback
 
-from PyQt6.QtCore import QTimer
+from PyQt6.QtCore import QTimer, QTranslator
 from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 
+from core.paths import app_dir
 from core.session import Session
-from ui.selector_window import SelectorWindow
+from ui.selector_window import JsonSettings, SelectorWindow
+
+
+def _install_translator(app: QApplication) -> None:
+    """Load i18n/tripumpator_<lang>.qm when configured and present.
+
+    English (the source language) needs no catalog. The .ts->.qm
+    tooling lands with the i18n phase; the loader is ready now so
+    main.py is never touched again.
+    """
+    lang = str(JsonSettings().value("language", "en"))
+    if lang == "en":
+        return
+    qm = app_dir() / "i18n" / f"tripumpator_{lang}.qm"
+    if not qm.exists():
+        return
+    translator = QTranslator(app)
+    if translator.load(str(qm)):
+        app.installTranslator(translator)
 
 
 def main() -> None:
     app = QApplication(sys.argv)
     print("ENV:", {k: v for k, v in os.environ.items()
                    if k.startswith("SIM")})
+
     def _excepthook(tp, val, tb):
         traceback.print_exception(tp, val, tb)
 
@@ -31,19 +55,21 @@ def main() -> None:
     app.setApplicationName("TriPumpator")
     app.setOrganizationName("WWSI")
     app.setQuitOnLastWindowClosed(False)
+    _install_translator(app)
 
     state = {"session": None, "quitting": False}
 
-    # ---------------------------------------------------------- sesja
+    # ---------------------------------------------------------- session
 
     def start_session(config) -> None:
         session = Session()
         try:
             session.start(config)
-        except Exception as e:          # np. port COM zajęty/zaginiął
+        except Exception as e:      # e.g. COM port busy/vanished
             QMessageBox.critical(
                 None, "TriPumpator",
-                f"Nie udało się wystartować sesji:\n{e}")
+                QApplication.translate(
+                    "main", "Failed to start the session:\n{}").format(e))
             open_selector()
             return
         state["session"] = session
@@ -54,7 +80,7 @@ def main() -> None:
         if not state["quitting"]:
             open_selector()
 
-    # ------------------------------------------------------- selector
+    # --------------------------------------------------------- selector
 
     def open_selector() -> None:
         cfg: dict = {}
@@ -70,17 +96,18 @@ def main() -> None:
             state["quitting"] = True
             app.quit()
 
-    # siatka awaryjna: cokolwiek zakończy app -> wątki w dół
+    # safety net: whatever ends the app -> threads down
     def on_about_to_quit() -> None:
         if (s := state["session"]) is not None:
             s.shutdown_all()
 
     app.aboutToQuit.connect(on_about_to_quit)
 
-    # KLUCZ: główna pętla startuje PIERWSZA, selector otwierany w niej
-    # dopiero po starcie. quit() wywołany przed exec() jest ignorowany
-    # przez Qt — stąd poprzedni bug: X na selectorze przed startem
-    # sesji zostawiał proces-wisielca (QuitOnLastWindowClosed wyłączone).
+    # KEY: the main loop starts FIRST, the selector opens inside it
+    # only after the start. quit() called before exec() is ignored
+    # by Qt — hence the earlier bug: X on the selector before a
+    # session start left a hanging process (QuitOnLastWindowClosed
+    # disabled).
     QTimer.singleShot(0, open_selector)
     sys.exit(app.exec())
 

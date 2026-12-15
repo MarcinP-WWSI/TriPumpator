@@ -1,4 +1,4 @@
-"""Testy SelectorWindow — przeniesione wprost z __main__."""
+"""SelectorWindow tests — ported from __main__."""
 
 from __future__ import annotations
 
@@ -8,8 +8,10 @@ from core.pump.demo import DemoDriver
 from core.pump.registry import REGISTRY
 from ui.selector_window import JsonSettings, SelectorWindow
 
-AL, P11, DEMO = ("WPI AL-1000", "Harvard Pump 11 Elite",
-                 "Pompa demo (symulator)")
+AL_KEY, P11_KEY, DEMO_KEY = "wpi-al1000", "p11-elite", "demo"
+AL_NAME = REGISTRY[AL_KEY].capabilities.name
+P11_NAME = REGISTRY[P11_KEY].capabilities.name
+DEMO_NAME = REGISTRY[DEMO_KEY].capabilities.name
 
 
 class FakePort:
@@ -48,7 +50,8 @@ def make(src, settings, errs):
 def test_default_row_al(src, fake_settings_cls):
     s = make(src, fake_settings_cls(), errs := [])
     r0 = s.rows[0]
-    assert r0.model_cb.currentText() == AL
+    assert r0.model_cb.currentData() == AL_KEY
+    assert r0.model_cb.currentText() == AL_NAME
     assert r0.dia_spin.isVisibleTo(r0)
     assert not r0.force_spin.isVisibleTo(r0)
     assert r0.setup_chk.isChecked()
@@ -66,7 +69,8 @@ def test_al_setup_out(src, fake_settings_cls):
 def test_p11_caps_and_keep(src, fake_settings_cls):
     s = make(src, fake_settings_cls(), [])
     r0 = s.rows[0]
-    r0.model_cb.setCurrentText(P11)
+    i = r0.model_cb.findData(P11_KEY)
+    r0.model_cb.setCurrentIndex(i)
     assert r0.force_spin.isVisibleTo(r0)
     assert r0.force_spin.minimum() == 1.0
     assert r0.force_spin.maximum() == 100.0
@@ -82,24 +86,24 @@ def test_emit_writes_v2(src, fake_settings_cls):
     r0 = s.rows[0]
     r0.dia_spin.setValue(14.43)
     r0.port_cb.setCurrentIndex(1)
-    r0.model_cb.setCurrentText(P11)
+    r0.model_cb.setCurrentIndex(r0.model_cb.findData(P11_KEY))
     r0.force_spin.setValue(40)
     s._emit()
-    assert got == [[("COM3", P11,
+    assert got == [[("COM3", P11_KEY,
                      {"diameter": 14.43, "force": 40.0})]]
-    assert st.d["rows"] == [["COM3", P11,
+    assert st.d["rows"] == [["COM3", P11_KEY,
                              {"diameter": 14.43, "force": 40.0}]]
     assert s.result() == 1
 
 
 def test_restore_v2(src, fake_settings_cls):
     st = fake_settings_cls()
-    st.d["rows"] = [["COM3", P11,
+    st.d["rows"] = [["COM3", P11_KEY,
                      {"diameter": 14.43, "force": 40.0}]]
     s2 = make(src, st, [])
     assert len(s2.rows) == 1
     r = s2.rows[0]
-    assert r.model_cb.currentText() == P11
+    assert r.model_cb.currentData() == P11_KEY
     assert r.port_cb.currentData() == "COM3"
     assert r.setup_chk.isChecked()
     assert r.dia_spin.value() == 14.43
@@ -113,30 +117,43 @@ def test_setup_off(src, fake_settings_cls):
     s3.rows[0].port_cb.setCurrentIndex(1)
     s3.rows[0].setup_chk.setChecked(False)
     s3._emit()
-    assert got == [[("COM3", AL, None)]]
+    assert got == [[("COM3", AL_KEY, None)]]
 
 
 def test_demo_row(src, fake_settings_cls):
     s4 = make(src, fake_settings_cls(), [])
     got: list = []
     s4.session_requested.connect(got.append)
-    s4.rows[0].model_cb.setCurrentText(DEMO)
+    s4.rows[0].model_cb.setCurrentIndex(
+        s4.rows[0].model_cb.findData(DEMO_KEY))
     assert not s4.rows[0].port_cb.isEnabled()
     s4._emit()
-    demo_key = next(k for k in REGISTRY
-                    if REGISTRY[k] is DemoDriver)
     cfg = got[0]
-    assert cfg[0][0] is None and cfg[0][1] == demo_key
+    assert cfg[0][0] is None and cfg[0][1] == DEMO_KEY
     assert set(cfg[0][2]) == {"diameter", "force"}
 
 
 def test_legacy_v1(src, fake_settings_cls):
+    """Old saved rows (display-name keys, incl. Polish demo name)
+    are migrated onto stable IDs."""
     st = fake_settings_cls()
-    st.d["rows"] = [["COM5", AL]]
+    st.d["rows"] = [["COM5", "WPI AL-1000"],
+                    [None, "Pompa demo (symulator)"]]
     s5 = make(src, st, [])
-    assert len(s5.rows) == 1
+    assert len(s5.rows) == 2
+    assert s5.rows[0].model_cb.currentData() == AL_KEY
     assert s5.rows[0].port_cb.currentData() == "COM5"
-    assert not s5.rows[0].setup_chk.isChecked()
+    assert not s5.rows[0].setup_chk.isChecked()   # legacy v1: no setup
+    assert s5.rows[1].model_cb.currentData() == DEMO_KEY
+
+
+def test_unknown_model_skipped(src, fake_settings_cls):
+    """A row with an unknown model key is dropped, not crashed on."""
+    st = fake_settings_cls()
+    st.d["rows"] = [["COM3", "wpi-al1000"], ["COM5", "ghost-2000"]]
+    s5b = make(src, st, [])
+    assert len(s5b.rows) == 1
+    assert s5b.rows[0].model_cb.currentData() == AL_KEY
 
 
 def test_validations(src, ports, fake_settings_cls):
@@ -147,7 +164,7 @@ def test_validations(src, ports, fake_settings_cls):
     errs.clear()
     s6.rows[0].port_cb.setCurrentIndex(1)
     s6._add_row()
-    s6.rows[1].port_cb.setCurrentIndex(1)     # duplikat COM3
+    s6.rows[1].port_cb.setCurrentIndex(1)     # duplicate COM3
     s6._emit()
     assert errs and s6.result() == 0
     errs.clear()
@@ -171,30 +188,16 @@ def test_safety_timer(src, fake_settings_cls):
     st = fake_settings_cls()
     st.d["safety_timer"] = 15
     s10 = make(src, st, [])
-    assert s10.safety_spin.value() == 15     # restor z JSON
+    assert s10.safety_spin.value() == 15     # restored from JSON
     s10.safety_spin.setValue(20)
     s10.rows[0].port_cb.setCurrentIndex(1)
     s10._emit()
-    assert st.d["safety_timer"] == 20        # zapis przy emit
+    assert st.d["safety_timer"] == 20        # written on emit
     assert s10.safe_mode_chk.isChecked() is False  # default OFF
     s10.safe_mode_chk.setChecked(True)
     s10._emit()
     assert st.d["al1000_safe_mode"] is True
 
-
-def test_json_settings_roundtrip(tmp_path):
-    jpath = tmp_path / "settings.json"
-    js = JsonSettings(jpath)
-    js.setValue("rows", [["COM3", AL]])
-    assert JsonSettings(jpath).value("rows") == [["COM3", AL]]
-
-    bad = JsonSettings(tmp_path / "no-dir" / "x.json")
-    bad.setValue("k", 1)
-    assert bad.value("k") == 1
-
-    (tmp_path / "broken.json").write_text("{nie", "utf-8")
-    assert (JsonSettings(tmp_path / "broken.json")
-            .value("x")) is None
 
 def test_poll_period_setting(src, fake_settings_cls):
     st = fake_settings_cls()
@@ -205,3 +208,18 @@ def test_poll_period_setting(src, fake_settings_cls):
     s.rows[0].port_cb.setCurrentIndex(1)
     s._emit()
     assert st.d["poll_period"] == 0.1
+
+
+def test_json_settings_roundtrip(tmp_path):
+    jpath = tmp_path / "settings.json"
+    js = JsonSettings(jpath)
+    js.setValue("rows", [["COM3", AL_KEY]])
+    assert JsonSettings(jpath).value("rows") == [["COM3", AL_KEY]]
+
+    bad = JsonSettings(tmp_path / "no-dir" / "x.json")
+    bad.setValue("k", 1)
+    assert bad.value("k") == 1
+
+    (tmp_path / "broken.json").write_text("{nie", "utf-8")
+    assert (JsonSettings(tmp_path / "broken.json")
+            .value("x")) is None
