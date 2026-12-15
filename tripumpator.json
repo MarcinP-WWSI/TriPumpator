@@ -4,7 +4,7 @@
       null,
       "Pompa demo (symulator)",
       {
-        "diameter": 25.0,
+        "diameter": 10.0,
         "force": 50.0
       }
     ],
@@ -12,7 +12,7 @@
       null,
       "Pompa demo (symulator)",
       {
-        "diameter": 25.0,
+        "diameter": 10.0,
         "force": 50.0
       }
     ],
@@ -20,7 +20,7 @@
       null,
       "Pompa demo (symulator)",
       {
-        "diameter": 25.0,
+        "diameter": 10.0,
         "force": 50.0
       }
     ]
@@ -28,9 +28,12 @@
   "safety_timer": 10,
   "poll_period": 0.25,
   "al1000_safe_mode": false,
-  "pump1_geometry": "AdnQywADAAAAAAAAAAAAFwAAApEAAAFYAAAAAgAAABkAAAKPAAABVgAAAAAAAAAAAyAAAAACAAAAGQAAAo8AAAFW",
-  "pump2_geometry": "AdnQywADAAAAAAAAAAAAFwAAApEAAAFYAAAAAgAAABkAAAKPAAABVgAAAAAAAAAAAyAAAAACAAAAGQAAAo8AAAFW",
-  "pump3_geometry": "AdnQywADAAAAAAJRAAAAFgAAA2UAAAFbAAACUQAAADQAAANlAAABWwAAAAAAAAAABgAAAAJRAAAANAAAA2UAAAFb",
-  "main_geometry": "AdnQywADAAAAAAABAAAAFwAAAzwAAACmAAAAAwAAABkAAAM6AAAApAAAAAAAAAAAAyAAAAADAAAAGQAAAzoAAACk",
-  "programator_geometry": "AdnQywADAAAAAAAAAAAAAAAAAhgAAAFJAAAAAgAAAAIAAAIWAAABRwAAAAAAAAAAAyAAAAACAAAAAgAAAhYAAAFH"
+  "pump1_geometry": "AdnQywADAAAAAAAOAAAAEAAAASIAAAFVAAAADgAAAC4AAAEiAAABVQAAAAAAAAAABgAAAAAOAAAALgAAASIAAAFV",
+  "pump2_geometry": "AdnQywADAAAAAAEpAAAAEgAAAj0AAAFXAAABKQAAADAAAAI9AAABVwAAAAAAAAAABgAAAAEpAAAAMAAAAj0AAAFX",
+  "pump3_geometry": "AdnQywADAAAAAAJFAAAASgAAA1kAAAGPAAACRQAAAGgAAANZAAABjwAAAAAAAAAABgAAAAJFAAAAaAAAA1kAAAGP",
+  "main_geometry": "AdnQywADAAAAAAAQAAACXQAAA0cAAAMkAAAAEAAAAnsAAANHAAADJAAAAAAAAAAABgAAAAAQAAACewAAA0cAAAMk",
+  "programator_geometry": "AdnQywADAAAAAANpAAAAEAAABdYAAAMjAAADaQAAAC4AAAXWAAADIwAAAAAAAAAABgAAAANpAAAALgAABdYAAAMj",
+  "pump3_settings_collapsed": true,
+  "pump2_settings_collapsed": true,
+  "pump1_settings_collapsed": true
 }

@@ -94,7 +94,7 @@ class PumpWindow(QWidget):
         self.setWindowTitle(f"Pompa {pump_id} — {caps.name}")
 
         # rozmiary: dopiero showEvent zna prawdę (patrz _measure_sizes)
-        self._size_expanded: tuple[int, int] | None = None
+        self._size_expanded = (self.width(), self.height())
         self._size_collapsed: tuple[int, int] | None = None
         self._pending_collapse: bool = False  # stan restorowany przed show
 
