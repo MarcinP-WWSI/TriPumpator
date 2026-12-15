@@ -223,3 +223,18 @@ def test_json_settings_roundtrip(tmp_path):
     (tmp_path / "broken.json").write_text("{nie", "utf-8")
     assert (JsonSettings(tmp_path / "broken.json")
             .value("x")) is None
+
+def test_language_setting(src, fake_settings_cls):
+    """The language combo: restored from settings, written on
+    emit. main.py consumes the value at startup."""
+    st = fake_settings_cls()
+    st.d["language"] = "pl"
+    s = make(src, st, [])
+    assert s.lang_combo.currentData() == "pl"
+    s.lang_combo.setCurrentIndex(s.lang_combo.findData("en"))
+    s.rows[0].port_cb.setCurrentIndex(1)
+    s._emit()
+    assert st.d["language"] == "en"
+    # default without a record: English
+    s2 = make(src, fake_settings_cls(), [])
+    assert s2.lang_combo.currentData() == "en"

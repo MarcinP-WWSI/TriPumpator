@@ -8,7 +8,10 @@ worker threads running).
 
 Localization: English is the source language; a translation
 catalog (i18n/tripumpator_<lang>.qm) is loaded when the
-"language" setting asks for one and the file exists.
+"language" setting asks for one and the file exists. The env var
+TRIPUMPATOR_LANG overrides the setting (quick testing without
+touching tripumpator.json). Language changes apply at startup —
+set in the selection window.
 """
 
 from __future__ import annotations
@@ -28,11 +31,12 @@ from ui.selector_window import JsonSettings, SelectorWindow
 def _install_translator(app: QApplication) -> None:
     """Load i18n/tripumpator_<lang>.qm when configured and present.
 
-    English (the source language) needs no catalog. The .ts->.qm
-    tooling lands with the i18n phase; the loader is ready now so
-    main.py is never touched again.
+    English (the source language) needs no catalog. Priority:
+    TRIPUMPATOR_LANG env > the "language" setting. The .ts->.qm
+    tooling lives in i18n/ (pylupdate6 + lrelease).
     """
-    lang = str(JsonSettings().value("language", "en"))
+    lang = os.environ.get("TRIPUMPATOR_LANG", "") \
+        or str(JsonSettings().value("language", "en"))
     if lang == "en":
         return
     qm = app_dir() / "i18n" / f"tripumpator_{lang}.qm"
