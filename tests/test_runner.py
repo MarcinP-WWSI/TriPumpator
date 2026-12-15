@@ -1,7 +1,7 @@
-"""Testy ProcedureRunner — przeniesione wprost z __main__ (13+1 scen.).
+"""ProcedureRunner tests — ported from __main__ (13+1 scenarios).
 
-Każdy test: świeże handlery + świeży runner. wait_for z conftestu
-(qapp + processEvents). Ivium (12/12b) w SIM — env przez .env.
+Each test: fresh handles + fresh runner. wait_for from conftest
+(qapp + processEvents). Ivium (12/12b) in SIM — env via .env.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from core.proc.steps import (
 
 
 class FakeHandle:
-    """Handle zbierający submity; sygnały jak PumpHandle."""
+    """A handle collecting submits; signals like PumpHandle."""
     from PyQt6.QtCore import QObject, pyqtSignal
 
     class _S(QObject):
@@ -56,7 +56,7 @@ def handles():
 
 
 class RunnerHarness:
-    """Runner + słuchacze per test (zero dzielenia stanu)."""
+    """Runner + listeners per test (zero shared state)."""
 
     def __init__(self, handles):
         self.handles = handles
@@ -78,7 +78,7 @@ def hh(handles):
 
 
 def test_start_wait_stop(hh, wait_for):
-    """1/1a/1b: START -> WAIT 1 s -> STOP; kolejność kroków + odliczanie."""
+    """1/1a/1b: START -> WAIT 1 s -> STOP; step order + countdown."""
     h1, h2 = hh.handles[1], hh.handles[2]
     proc = [
         CommandStep(ProcCmd.START, None),
@@ -91,18 +91,18 @@ def test_start_wait_stop(hh, wait_for):
     assert wait_for(lambda: hh.finished == [True])
     assert h1.ops[-1] == (Op.STOP, {})
     assert h2.ops[-1] == (Op.START, {})
-    assert hh.seen[0][1] == "Start pomp [wszystkie]"
+    assert hh.seen[0][1] == "Start pumps [all]"
     first_seen = []
     for i, s in hh.seen:
         if i not in first_seen:
             first_seen.append(i)
-    assert first_seen == [0, 1, 2], f"kolejność: {hh.seen}"
-    waits = [s for i, s in hh.seen if "zostało" in s]
-    assert waits, f"brak odliczania w {hh.seen}"
+    assert first_seen == [0, 1, 2], f"order: {hh.seen}"
+    waits = [s for i, s in hh.seen if "s left" in s]
+    assert waits, f"no countdown in {hh.seen}"
 
 
 def test_loop_x2(hh, wait_for):
-    """2. Pętla ×2: CLEAR, [START, STOP]×2, PURGE."""
+    """2. Loop ×2: CLEAR, [START, STOP]×2, PURGE."""
     h1 = hh.handles[1]
     proc2 = [
         CommandStep(ProcCmd.CLEAR_DISPENSED, None),
@@ -124,7 +124,7 @@ def test_loop_x2(hh, wait_for):
 
 
 def test_nested_loops(hh, wait_for):
-    """3. Zagnieżdżone ×2/×2: START×2, STOP×2, WAIT×4."""
+    """3. Nested ×2/×2: START×2, STOP×2, WAIT×4."""
     h1 = hh.handles[1]
     proc3 = [
         LoopStartStep(2),
@@ -139,13 +139,13 @@ def test_nested_loops(hh, wait_for):
     assert wait_for(lambda: hh.finished == [True])
     starts = [op for op, _ in h1.ops if op is Op.START]
     stops = [op for op, _ in h1.ops if op is Op.STOP]
-    waits = [s for i, s in hh.seen if "Czekaj" in s]
+    waits = [s for i, s in hh.seen if "Wait" in s]
     assert len(starts) == 2 and len(stops) == 2
     assert len(waits) == 4
 
 
 def test_stop_during_wait(handles, wait_for):
-    """4. Stop w trakcie WAIT: przerwane, brak finish."""
+    """4. Stop during WAIT: interrupted, no finish."""
     fin, stopped = [], []
     r2 = ProcedureRunner(handles)
     r2.finished.connect(lambda: fin.append(True))
@@ -163,7 +163,7 @@ def test_stop_during_wait(handles, wait_for):
 
 
 def test_run_after_stop_validation_empty(handles, wait_for):
-    """5. Run po stopie; błąd walidacji; pusta -> finish."""
+    """5. Run after a stop; validation error; empty -> finish."""
     fin, errors = [], []
     r2 = ProcedureRunner(handles)
     r2.finished.connect(lambda: fin.append(True))
@@ -174,7 +174,7 @@ def test_run_after_stop_validation_empty(handles, wait_for):
     handles[1].ops.clear()
     n0 = len(errors)
     assert not r2.run(
-        [CommandStep(ProcCmd.SET_RATE, (1,), {"value": 1})])  # brak unit
+        [CommandStep(ProcCmd.SET_RATE, (1,), {"value": 1})])  # no unit
     assert len(errors) > n0
     fin.clear()
     assert r2.run([])
@@ -182,7 +182,7 @@ def test_run_after_stop_validation_empty(handles, wait_for):
 
 
 def test_wait_at_min_bound(handles, wait_for):
-    """6. WAIT na granicy MIN_WAIT_S (krótki, bez asercji odliczania)."""
+    """6. WAIT at the MIN_WAIT_S bound (short, no countdown asserts)."""
     fin = []
     r2 = ProcedureRunner(handles)
     r2.finished.connect(lambda: fin.append(True))
@@ -197,7 +197,7 @@ def test_wait_at_min_bound(handles, wait_for):
 
 
 def test_stopped_gate_with_countdown(hh, wait_for):
-    """7. Bramka STOPPED + odliczanie timeoutu w statusie."""
+    """7. STOPPED gate + timeout countdown in the status text."""
     h1, h2 = hh.handles[1], hh.handles[2]
     proc4 = [
         CommandStep(ProcCmd.START, (1,)),
@@ -208,15 +208,16 @@ def test_stopped_gate_with_countdown(hh, wait_for):
     assert hh.r.is_running() and not hh.r.is_waiting()
     h1._s.status.emit(PumpStatus(running=True))
     assert wait_for(
-        lambda: any("timeout: zostało" in s for _, s in hh.seen),
-        timeout=2.0), "brak ticków odliczania timeoutu"
+        lambda: any("timeout:" in s and "s left" in s
+                    for _, s in hh.seen),
+        timeout=2.0), "no timeout countdown ticks"
     h1._s.status.emit(PumpStatus(running=False))
     assert wait_for(lambda: hh.finished == [True])
     assert h2.ops[-1] == (Op.START, {})
 
 
 def test_gate_timeout_error(handles, wait_for):
-    """8. Timeout error: bramka nie spełniona -> error+stop."""
+    """8. Timeout error: gate not met -> error+stop."""
     fin, stopped, errors = [], [], []
     r4 = ProcedureRunner(handles)
     r4.finished.connect(lambda: fin.append(True))
@@ -226,12 +227,12 @@ def test_gate_timeout_error(handles, wait_for):
         ConditionStep(CondCmd.STOPPED, 1, timeout_s=0.2),
     ])
     assert wait_for(lambda: stopped == [True])
-    assert any("niespełniony" in e for e in errors)
+    assert any("not met" in e for e in errors)
     assert fin == []
 
 
 def test_gate_timeout_continue(handles, wait_for):
-    """9. Timeout continue: polityka jedzie dalej."""
+    """9. Timeout continue: policy keeps going."""
     fin, errors = [], []
     r5 = ProcedureRunner(handles)
     r5.finished.connect(lambda: fin.append(True))
@@ -247,7 +248,7 @@ def test_gate_timeout_continue(handles, wait_for):
 
 
 def test_dispensed_gate(handles, wait_for):
-    """10. DISPENSED_GE: fizyczna wartość zwalnia bramkę."""
+    """10. DISPENSED_GE: a physical value releases the gate."""
     h2 = handles[2]
     fin = []
     r6 = ProcedureRunner(handles)
@@ -268,7 +269,8 @@ def test_dispensed_gate(handles, wait_for):
 
 
 def test_foreign_pump_does_not_release(handles):
-    """11. Bramka obcej pompy nie zwalnia (pid mismatch)."""
+    """11. A foreign pump's status does not release the gate (pid
+    mismatch)."""
     fin = []
     r7 = ProcedureRunner(handles)
     r7.finished.connect(lambda: fin.append(True))
@@ -277,29 +279,30 @@ def test_foreign_pump_does_not_release(handles):
     assert r7.run([
         ConditionStep(CondCmd.STOPPED, 1, timeout_s=30.0),
     ])
-    handles[2]._s.status.emit(PumpStatus(running=False))  # pompa 2 — nie ta
+    handles[2]._s.status.emit(PumpStatus(running=False))  # pump 2 — wrong one
     assert r7.is_running()
     r7.stop()
     assert not r7.is_running()
 
 @pytest.fixture
 def imf_file(tmp_path):
-    """Plik .imf dla MEAS_START (fake nie czyta treści)."""
+    """An .imf file for MEAS_START (the fake does not read contents)."""
     f = tmp_path / "runner_test.imf"
     f.write_text("fake imf", "utf-8")
     return f
 
 
 def test_meas_start_and_gates(hh, wait_for, imf_file):
-    """12. MEAS_START (wątek) + bramki MEAS_* + punkty w statusie."""
+    """12. MEAS_START (thread) + MEAS_* gates + points in status."""
     from Automation import ivium_measurement as iv
     h1 = hh.handles[1]
 
-    # timing-i TESTOWE na instancji — nie env (fake czyta env raz, przy
-    # imporcie; test ma być deterministyczny niezależnie od .env):
-    # STARTUP 0.6 => bramka RUNNING wisi > 1 tyk (punkty widoczne);
-    # PREPHASE 0.4 + DURATION 1.2 => pomiar konczy sie ~2.2 s < timeout
-    # bramki FINISHED (10 s) => procedura DOJEDZIE do finished.
+    # TEST timings set on the INSTANCE — not env (the fake reads env
+    # once, at import; the test must be deterministic regardless of
+    # .env):
+    # STARTUP 0.6 => the RUNNING gate hangs > 1 tick (points visible);
+    # PREPHASE 0.4 + DURATION 1.2 => measurement ends ~2.2 s < the
+    # FINISHED gate timeout (10 s) => the procedure REACHES finished.
     iv.sim.startup_delay = 0.6
     iv.sim.prephase_s = 0.4
     iv.sim.duration_s = 1.2
@@ -320,15 +323,16 @@ def test_meas_start_and_gates(hh, wait_for, imf_file):
     assert ("start_method",
             str(imf_file).replace("\\", "/")) in iv.sim.calls
     assert h1.ops[-1] == (Op.START, {})
-    pts_states = [s for i, s in hh.seen if "punkty:" in s]
-    assert pts_states, f"brak 'punkty:' w statusach: {hh.seen}"
-    assert any("wystartował" in s for i, s in hh.seen)
+    pts_states = [s for i, s in hh.seen if "points:" in s]
+    assert pts_states, f"no 'points:' in statuses: {hh.seen}"
+    assert any("started" in s for i, s in hh.seen)
     assert not hh.r.is_running()
     iv.shutdown(abort=False)
 
 
 def test_meas_start_fail_stops_procedure(hh, wait_for, imf_file):
-    """12b. Start pomiaru pada -> _fail z wątku; bramka powstrzymuje finish."""
+    """12b. Measurement start fails -> _fail from the thread; the
+    gate holds back finish."""
     from Automation import ivium_measurement as iv
     iv.sim.fail_mode = "start"
     iv.sim.reset()
@@ -340,16 +344,17 @@ def test_meas_start_fail_stops_procedure(hh, wait_for, imf_file):
         CommandStep(ProcCmd.START, (1,)),
     ])
     assert wait_for(lambda: hh.stopped == [True], timeout=5.0)
-    assert any("pomiar nie wystartował" in e for e in hh.errors)
-    assert hh.finished == []          # bramka powstrzymała finish
+    assert any("failed to start" in e for e in hh.errors)
+    assert hh.finished == []          # the gate held back finish
     assert not hh.r.is_running()
     iv.sim.fail_mode = ""
     iv.shutdown(abort=False)
 
 
 def test_gate_seq_threshold(wait_for):
-    """13. Odpowiedzi na komendy serii zbrojenia (seq == próg) są
-    odfiltrowane; dopiero poll za serią (seq > próg) ma głos."""
+    """13. Responses to arming-series commands (seq == threshold) are
+    filtered out; only a poll past the series (seq > threshold)
+    has a voice."""
     import queue as _queue
 
     demo = DemoDriver.capabilities
@@ -372,21 +377,21 @@ def test_gate_seq_threshold(wait_for):
             return True
 
     hs = SeqFake(demo)
-    hs._seq = 3                    # historia: 3 polle sprzed procedury
+    hs._seq = 3                    # history: 3 polls before the procedure
     fin = []
     r10 = ProcedureRunner({1: hs})
     r10.finished.connect(lambda: fin.append(True))
     r10.error.connect(lambda e: None)
     r10.stopped.connect(lambda: None)
     assert r10.run([
-        CommandStep(ProcCmd.START, (1,)),       # seria = 1 komenda
+        CommandStep(ProcCmd.START, (1,)),       # series = 1 command
         ConditionStep(CondCmd.STOPPED, 1, timeout_s=10.0),
     ])
-    # zbrojenie: próg = 3 (licznik) + 1 (kolejka) = 4
+    # arming: threshold = 3 (counter) + 1 (queue) = 4
     stale = PumpStatus(running=False)
-    stale.seq = 4                  # odpowiedź serii == próg
+    stale.seq = 4                  # series response == threshold
     hs._s.status.emit(stale)
-    assert r10.is_running(), "odpowiedź serii spełniła bramkę!"
+    assert r10.is_running(), "series response released the gate!"
     for run_, seq in ((True, 5), (False, 6)):
         st13 = PumpStatus(running=run_)
         st13.seq = seq
@@ -394,7 +399,7 @@ def test_gate_seq_threshold(wait_for):
     assert wait_for(lambda: fin == [True])
 
 def test_loop_counter_in_status(handles, wait_for):
-    """Licznik pętli w statusie kroku: [pętla c/t] wg ustalenia UX #2."""
+    """Loop counter in step status: [Loop c/t] per UX decision #2."""
     seen, fin = [], []
     r = ProcedureRunner(handles)
     r.step_changed.connect(lambda i, t, s: seen.append((i, s)))
@@ -410,24 +415,24 @@ def test_loop_counter_in_status(handles, wait_for):
     assert r.run(proc)
     assert wait_for(lambda: fin == [True])
     starts = [s for _, s in seen
-              if "Start pomp" in s and "[Pętla" in s]
+              if "Start pumps" in s and "[Loop" in s]
     assert len(starts) == 3
-    assert any("[Pętla 1/3]" in s for s in starts)
-    assert any("[Pętla 2/3]" in s for s in starts)
-    assert any("[Pętla 3/3]" in s for s in starts)
+    assert any("[Loop 1/3]" in s for s in starts)
+    assert any("[Loop 2/3]" in s for s in starts)
+    assert any("[Loop 3/3]" in s for s in starts)
 
-    ends = [s for _, s in seen if "KONIEC PĘTLI" in s]
+    ends = [s for _, s in seen if "END LOOP" in s]
     assert len(ends) == 3
-    assert "[Pętla 1/3]" in ends[0]
-    assert "[Pętla 2/3]" in ends[1]
-    assert "[Pętla 3/3]" in ends[2]
+    assert "[Loop 1/3]" in ends[0]
+    assert "[Loop 2/3]" in ends[1]
+    assert "[Loop 3/3]" in ends[2]
 
-    loop_starts = [s for _, s in seen if "PĘTLA ×3" in s]
-    assert loop_starts and "[Pętla 1/3]" in loop_starts[0]
+    loop_starts = [s for _, s in seen if "LOOP ×3" in s]
+    assert loop_starts and "[Loop 1/3]" in loop_starts[0]
 
 
 def test_flow_accumulates_despite_clear(handles, wait_for):
-    """Cykl [mL]: akumulacja odporna na CLD (baseline przenoszony)."""
+    """Cycle [mL]: accumulation CLD-proof (baseline carried over)."""
     flow_snap: list = []
     fin: list = []
     r = ProcedureRunner(handles)
@@ -441,16 +446,16 @@ def test_flow_accumulates_despite_clear(handles, wait_for):
         ConditionStep(CondCmd.STOPPED, 1, timeout_s=5.0),
     ]
     assert r.run(proc)
-    # symulacja: pompa przelewała 2.5 mL, potem CLD (spadek do 0)
+    # simulation: the pump dispensed 2.5 mL, then CLD (drop to 0)
     h1._s.status.emit(PumpStatus(running=True, dispensed=1.0,
                                  dispensed_unit="mL"))
     h1._s.status.emit(PumpStatus(running=True, dispensed=2.5,
                                  dispensed_unit="mL"))
     h1._s.status.emit(PumpStatus(running=False, dispensed=0.0,
-                                 dispensed_unit="mL"))  # CLD na pompie
-    # CLD nie odejmuje: flow trzyma 1.5 (1.0->2.5 = +1.5)
+                                 dispensed_unit="mL"))  # CLD on the pump
+    # CLD does not subtract: flow holds 1.5 (1.0->2.5 = +1.5)
     assert wait_for(lambda: flow_snap
                     and abs(flow_snap[-1][1] - 1.5) < 1e-6), \
         flow_snap[-3:] if len(flow_snap) >= 3 else flow_snap
-    # stop przez bramkę (nie error)
+    # stop via the gate (not an error)
     assert wait_for(lambda: fin == [True])

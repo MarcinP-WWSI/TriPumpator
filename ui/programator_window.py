@@ -1,11 +1,17 @@
-"""Programator: projektowanie i bieg procedur pomp w krokach.
+"""Programator: designing and running pump procedures step by step.
 
-Paleta (z PROC_COMMANDS) -> listwa kroków (describe) -> Run.
-Edycja kroku: _StepDialog (argumenty wg CommandSpec, pompy jako
-checkboxy, walidacja z capabilities sesji przy OK).
+Palette (from PROC_COMMANDS) -> step strip (describe) -> Run.
+Step editing: _StepDialog (arguments per CommandSpec, pumps as
+checkboxes, validation against session capabilities on OK).
 
-Runner: ProcedureRunner (GUI-wątek, WAIT na QTimer). Okno pokazuje
-postęp krok po kroku; zamknięcie okna w biegu -> stop.
+Runner: ProcedureRunner (GUI thread, WAIT on QTimer). The window
+shows step-by-step progress; closing the window while running ->
+stop.
+
+Localization: user-facing strings are wound in tr() (English is
+the source language; Polish comes from a .qm catalog). Lookups of
+commands/conditions go through item DATA, never through translated
+label text.
 """
 
 from __future__ import annotations
@@ -15,10 +21,10 @@ from pathlib import Path
 
 from PyQt6.QtCore import pyqtSignal, Qt
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-    QDoubleSpinBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel,
-    QLineEdit, QListWidget, QMainWindow, QMessageBox, QPushButton,
-    QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
+    QDialogButtonBox, QDoubleSpinBox, QFileDialog, QGridLayout,
+    QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow,
+    QMessageBox, QPushButton, QVBoxLayout, QWidget,
 )
 
 from core.pump.base import PumpCapabilities, PumpStatus
@@ -44,20 +50,28 @@ def _spin(lo=0.0, hi=99999.0, dec=3, val=1.0) -> QDoubleSpinBox:
     return sb
 
 def _pick_imf(edit: QLineEdit) -> None:
+    # Module-level helper: QApplication.translate with the window
+    # context (tr() is only available on QObject subclasses).
     path, _ = QFileDialog.getOpenFileName(
-        edit, "Wybierz plik pomiaru IviumSoft", str(PROC_DIR),
-        "Pomiary IviumSoft (*.imf);;Wszystkie (*)")
+        edit,
+        QApplication.translate(
+            "ProgramatorWindow", "Select IviumSoft measurement file"),
+        str(PROC_DIR),
+        QApplication.translate(
+            "ProgramatorWindow",
+            "IviumSoft measurements (*.imf);;All files (*)"))
     if path:
         edit.setText(path)
 
 
 class _StepDialog(QDialog):
-    """Edycja jednego CommandStep (lub pętli). OK = walidacja z caps."""
+    """Editing a single CommandStep (or a loop). OK = validation
+    against caps."""
 
     def __init__(self, step, pids: list[int],
                  caps: dict[int, PumpCapabilities], parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Krok")
+        self.setWindowTitle(self.tr("Step"))
         self._step = step
         self._pids = pids
         self._caps = caps
@@ -69,23 +83,28 @@ class _StepDialog(QDialog):
         lay = QVBoxLayout(self)
 
         if isinstance(step, LoopStartStep):
-            lay.addWidget(QLabel("Powtórzenia pętli:"))
+            lay.addWidget(QLabel(self.tr("Loop repetitions:")))
             self.count_spin = _spin(1, 999, 0, float(step.count))
             lay.addWidget(self.count_spin)
         elif isinstance(step, ConditionStep):
             from core.proc.steps import CONDITIONS, ON_TIMEOUT
-            lay.addWidget(QLabel("Warunek:"))
+            lay.addWidget(QLabel(self.tr("Condition:")))
             self.cond_combo = QComboBox()
-            for spec in CONDITIONS.values():
-                self.cond_combo.addItem(spec.label)
-            self.cond_combo.setCurrentText(CONDITIONS[step.cond].label)
+            # DATA = CondCmd: identity lookups never go through
+            # (translatable) label text.
+            for cond, spec in CONDITIONS.items():
+                self.cond_combo.addItem(self.tr(spec.label), cond)
+            self.cond_combo.setCurrentIndex(
+                max(self.cond_combo.findData(step.cond), 0))
             lay.addWidget(self.cond_combo)
 
-            lay.addWidget(QLabel("Pompa:"))
+            lay.addWidget(QLabel(self.tr("Pump:")))
             self.cond_pump_combo = QComboBox()
-            self.cond_pump_combo.addItem("— pomiar (bez pompy) —", None)
+            self.cond_pump_combo.addItem(
+                self.tr("— measurement (no pump) —"), None)
             for pid in pids:
-                self.cond_pump_combo.addItem(f"pompa {pid}", pid)
+                self.cond_pump_combo.addItem(
+                    self.tr("pump {}").format(pid), pid)
             if step.pump is None:
                 self.cond_pump_combo.setCurrentIndex(0)
             else:
@@ -93,7 +112,7 @@ class _StepDialog(QDialog):
                 self.cond_pump_combo.setCurrentIndex(max(i, 0))
             lay.addWidget(self.cond_pump_combo)
 
-            # argumenty (widoczne tylko dla warunków, które je mają)
+            # arguments (visible only for conditions that have them)
             self.cond_value_spin = _spin(val=float(
                 step.args.get("value", 1.0)))
             self.cond_unit_combo = QComboBox()
@@ -105,17 +124,19 @@ class _StepDialog(QDialog):
                 else "mL"))
             lay.addWidget(self.cond_value_spin)
             lay.addWidget(self.cond_unit_combo)
-            self.cond_combo.currentTextChanged.connect(
+            self.cond_combo.currentIndexChanged.connect(
                 self._on_cond_changed)
-            self._on_cond_changed(self.cond_combo.currentText())
+            self._on_cond_changed(self.cond_combo.currentIndex())
 
-            lay.addWidget(QLabel("Timeout [s]:"))
+            lay.addWidget(QLabel(self.tr("Timeout [s]:")))
             self.cond_timeout_spin = _spin(0.1, 99999.0, 1,
                                            float(step.timeout_s))
             lay.addWidget(self.cond_timeout_spin)
 
-            lay.addWidget(QLabel("Po timeout:"))
+            lay.addWidget(QLabel(self.tr("On timeout:")))
             self.cond_on_timeout_combo = QComboBox()
+            # "error"/"continue" are PROTOCOL values (stored in JSON)
+            # — deliberately not translated.
             self.cond_on_timeout_combo.addItems(list(ON_TIMEOUT))
             self.cond_on_timeout_combo.setCurrentText(step.on_timeout)
             lay.addWidget(self.cond_on_timeout_combo)
@@ -129,7 +150,8 @@ class _StepDialog(QDialog):
             row = 0
             for name in spec.args:
                 if name == "file_path":
-                    grid.addWidget(QLabel("Plik .imf:"), row, 0)
+                    grid.addWidget(QLabel(self.tr(".imf file:")),
+                                   row, 0)
                     w = QLineEdit(str(step.args.get(name, "")))
                     browse = QPushButton("…")
                     browse.setFixedWidth(34)
@@ -141,7 +163,7 @@ class _StepDialog(QDialog):
                     wrap = QWidget()
                     wrap.setLayout(box)
                     self._fields[name] = w
-                    w._browse_btn = browse  # trzymamy referencję
+                    w._browse_btn = browse  # keep the reference
                     grid.addWidget(wrap, row, 1)
                     row += 1
                     continue
@@ -175,16 +197,17 @@ class _StepDialog(QDialog):
                 grid.addWidget(w, row, 1)
                 row += 1
 
-            # pompy: checkboxy + "wszystkie"
+            # pumps: checkboxes + "all"
             if PROC_COMMANDS[step.cmd].needs_pumps:
-                lay.addWidget(QLabel("Pompy:"))
+                lay.addWidget(QLabel(self.tr("Pumps:")))
                 self._pump_checks: dict[int, QCheckBox] = {}
-                all_box = QCheckBox("wszystkie")
+                all_box = QCheckBox(self.tr("all"))
                 if step.pumps is None:
                     all_box.setChecked(True)
                 lay.addWidget(all_box)
                 for pid in pids:
-                    cb = QCheckBox(f"pompa {pid} ({caps[pid].name})")
+                    cb = QCheckBox(self.tr("pump {} ({})").format(
+                        pid, caps[pid].name))
                     if step.pumps is not None and pid in step.pumps:
                         cb.setChecked(True)
                     self._pump_checks[pid] = cb
@@ -198,21 +221,22 @@ class _StepDialog(QDialog):
         buttons.rejected.connect(self.reject)
         lay.addWidget(buttons)
 
-    def _on_cond_changed(self, label: str) -> None:
-        """Pokaż/ukryj pola argumentów wg warunku (tylko DISPENSED_GE)."""
+    def _on_cond_changed(self, index: int) -> None:
+        """Show/hide argument fields per condition (DISPENSED_GE only).
+        Decides on the item DATA — the label text is translatable."""
         from core.proc.steps import CondCmd
-        has_args = label == "dozowane >="
+        cond = self.cond_combo.itemData(index)
+        has_args = cond is CondCmd.DISPENSED_GE
         self.cond_value_spin.setVisible(has_args)
         self.cond_unit_combo.setVisible(has_args)
-        # etykieta nie jest potrzebna — spin pojawia się tuż pod "Pompa:"
-        # poprawka UX: doklejamy opis wartości
+        # no label needed — the spin appears right under "Pump:"
+        # UX touch: describe the value
         self.cond_value_spin.setToolTip(
-            "próg dozowanej objętości (mL/µL)" if has_args else "")
+            self.tr("dispensed volume threshold (mL/µL)")
+            if has_args else "")
 
     def _cond_result_step(self, step: ConditionStep) -> ConditionStep:
-        from core.proc.steps import CONDITIONS, CondCmd
-        cond = next(c for c, s in CONDITIONS.items()
-                    if s.label == self.cond_combo.currentText())
+        cond = self.cond_combo.currentData()
         pump = self.cond_pump_combo.currentData()
         args: dict = {}
         if cond is CondCmd.DISPENSED_GE:
@@ -223,7 +247,8 @@ class _StepDialog(QDialog):
                              on_timeout=self.cond_on_timeout_combo
                              .currentText())
     def result_step(self):
-        """Nowy krok z pól dialogu (bez walidacji — robi caller)."""
+        """A new step from the dialog fields (no validation — the
+        caller does that)."""
         if self.count_spin is not None:
             return LoopStartStep(int(self.count_spin.value()))
         if isinstance(self._step, ConditionStep):
@@ -252,9 +277,9 @@ class ProgramatorWindow(QMainWindow):
     closed = pyqtSignal()
 
     def __init__(self, handles: dict[int, PumpHandle], parent=None):
-        super().__init__(parent)  # <- wstaw właściwe argumenty
+        super().__init__(parent)
         self.setWindowFlag(Qt.WindowType.Tool, True)
-        self.setWindowTitle("TriPumpator — Programator")
+        self.setWindowTitle(self.tr("TriPumpator — Programator"))
         self._handles = dict(handles)
         self._runner = ProcedureRunner(self._handles)
         self._steps: list = []
@@ -268,29 +293,31 @@ class ProgramatorWindow(QMainWindow):
         root = QVBoxLayout(central)
 
         top = QHBoxLayout()
-        self.status_label = QLabel("gotowy")
+        self.status_label = QLabel(self.tr("ready"))
         top.addWidget(self.status_label)
         top.addStretch()
-        self.add_loop_btn = QPushButton("+ Pętla")
+        self.add_loop_btn = QPushButton(self.tr("+ Loop"))
         self.add_loop_btn.clicked.connect(self._add_loop)
         top.addWidget(self.add_loop_btn)
         root.addLayout(top)
 
         cols = QHBoxLayout()
-        # paleta
+        # palette
         pal_col = QVBoxLayout()
-        pal_col.addWidget(QLabel("Komendy:"))
+        pal_col.addWidget(QLabel(self.tr("Commands:")))
         self.palette = QListWidget()
-        for spec in PROC_COMMANDS.values():
-            self.palette.addItem(spec.label)
-        self.palette.addItem("Warunek…")
+        # DATA = ProcCmd (None = the condition entry): identity via
+        # data, never via translated text.
+        for cmd, spec in PROC_COMMANDS.items():
+            self.palette.addItem(self.tr(spec.label), cmd)
+        self.palette.addItem(self.tr("Condition…"), None)
         self.palette.itemClicked.connect(self._on_palette)
         pal_col.addWidget(self.palette)
         cols.addLayout(pal_col, 1)
 
-        # listwa procedury
+        # procedure strip
         proc_col = QVBoxLayout()
-        proc_col.addWidget(QLabel("Procedura:"))
+        proc_col.addWidget(QLabel(self.tr("Procedure:")))
         self.steps_list = QListWidget()
         self.steps_list.setSelectionMode(
             QAbstractItemView.SelectionMode.SingleSelection)
@@ -301,9 +328,9 @@ class ProgramatorWindow(QMainWindow):
         self.up_btn.clicked.connect(lambda: self._move(-1))
         self.down_btn = QPushButton("▼")
         self.down_btn.clicked.connect(lambda: self._move(+1))
-        self.edit_btn = QPushButton("Edytuj")
+        self.edit_btn = QPushButton(self.tr("Edit"))
         self.edit_btn.clicked.connect(self._on_edit_btn)
-        self.del_btn = QPushButton("Usuń")
+        self.del_btn = QPushButton(self.tr("Delete"))
         self.del_btn.clicked.connect(self._on_delete)
         for b in (self.up_btn, self.down_btn, self.edit_btn, self.del_btn):
             edit_row.addWidget(b)
@@ -312,17 +339,17 @@ class ProgramatorWindow(QMainWindow):
         root.addLayout(cols)
 
         run_row = QHBoxLayout()
-        self.run_btn = QPushButton("▶ Uruchom")
+        self.run_btn = QPushButton(self.tr("▶ Run"))
         self.run_btn.setStyleSheet("font-weight: bold;")
         self.run_btn.clicked.connect(self._on_run)
-        self.stop_btn = QPushButton("■ Stop")
+        self.stop_btn = QPushButton(self.tr("■ Stop"))
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self._on_stop)
         run_row.addWidget(self.run_btn)
         run_row.addWidget(self.stop_btn)
-        self.save_btn = QPushButton("💾 Zapisz")
+        self.save_btn = QPushButton(self.tr("💾 Save"))
         self.save_btn.clicked.connect(self._on_save)
-        self.load_btn = QPushButton("📂 Wczytaj")
+        self.load_btn = QPushButton(self.tr("📂 Load"))
         self.load_btn.clicked.connect(self._on_load)
         run_row.addWidget(self.save_btn)
         run_row.addWidget(self.load_btn)
@@ -335,7 +362,7 @@ class ProgramatorWindow(QMainWindow):
 
         self.setCentralWidget(central)
 
-    # ------------------------------------------------------------ lista
+    # ------------------------------------------------------------ list
 
     def _refresh_list(self, select: int | None = None) -> None:
         self.steps_list.clear()
@@ -350,17 +377,15 @@ class ProgramatorWindow(QMainWindow):
     def _on_palette(self, item) -> None:
         if self._runner.is_running():
             return
-        label = item.text()
+        cmd = item.data(Qt.ItemDataRole.UserRole)
         pos = self._sel() + 1 if self._sel() >= 0 else len(self._steps)
         caps_map = {p: h.capabilities for p, h in self._handles.items()}
         pids = list(self._handles)
-        if label == "Warunek…":
+        if cmd is None:            # the "Condition…" palette entry
             step = ConditionStep(CondCmd.STOPPED,
                                  pids[0] if pids else 1)
         else:
-            spec = next(s for s in PROC_COMMANDS.values()
-                        if s.label == label)
-            step = CommandStep(spec.cmd)
+            step = CommandStep(cmd)
         dlg = _StepDialog(step, pids, caps_map, self)
         if dlg.exec():
             self._steps.insert(pos, dlg.result_step())
@@ -418,38 +443,44 @@ class ProgramatorWindow(QMainWindow):
             self.error_label.setText(";\n".join(errs[:3]))
             if len(errs) > 3:
                 self.error_label.setText(
-                    self.error_label.text() + f"; …(+{len(errs) - 3})")
+                    self.error_label.text()
+                    + self.tr("; …(+{})").format(len(errs) - 3))
             return
         self._runner.run(self._steps)
         running = self._runner.is_running()
         self.run_btn.setEnabled(not running)
         self.stop_btn.setEnabled(running)
 
-    # ------------------------------------------------------ persystencja
+    # ------------------------------------------------------ persistence
 
     def _on_save(self) -> None:
         if self._runner.is_running():
-            self.error_label.setText("stop procedury przed zapisem")
+            self.error_label.setText(
+                self.tr("stop the procedure before saving"))
             return
         path, _ = QFileDialog.getSaveFileName(
-            self, "Zapisz procedurę", str(PROC_DIR),
-            f"Procedury (*{PROC_SUFFIX});;Wszystkie (*)")
+            self, self.tr("Save procedure"), str(PROC_DIR),
+            f"{self.tr('Procedures')} (*{PROC_SUFFIX})"
+            f";;{self.tr('All files')} (*)")
         if not path:
             return
         try:
             save_procedure(self._steps, path)
-            self.status_label.setText(f"zapisano: {Path(path).name}")
+            self.status_label.setText(
+                self.tr("saved: {}").format(Path(path).name))
             self.error_label.setText("")
         except ProcStorageError as e:
             self.error_label.setText(str(e))
 
     def _on_load(self) -> None:
         if self._runner.is_running():
-            self.error_label.setText("stop procedury przed wczytaniem")
+            self.error_label.setText(
+                self.tr("stop the procedure before loading"))
             return
         path, _ = QFileDialog.getOpenFileName(
-            self, "Wczytaj procedurę", str(PROC_DIR),
-            f"Procedury (*{PROC_SUFFIX});;Wszystkie (*)")
+            self, self.tr("Load procedure"), str(PROC_DIR),
+            f"{self.tr('Procedures')} (*{PROC_SUFFIX})"
+            f";;{self.tr('All files')} (*)")
         if not path:
             return
         try:
@@ -460,26 +491,30 @@ class ProgramatorWindow(QMainWindow):
         self._steps = steps
         self._refresh_list()
         self.status_label.setText(
-            f"wczytano: {Path(path).name} ({len(steps)} kroków)")
+            self.tr("loaded: {} ({})").format(
+                Path(path).name, len(steps)))
         self.error_label.setText("")
 
     def _on_stop(self) -> None:
         self._runner.stop()
 
     def _on_step(self, index: int, total: int, text: str) -> None:
-        """Wzór: [Pętla c/t] Krok i/n: <opis>[ — ticker]."""
-        m = re.match(r"^(\[Pętla \d+/\d+\] )(.*)$", text)
+        """Format: [Loop c/t] Step i/n: <description>[ — ticker].
+        The [Loop c/t] prefix is a protocol token from the runner
+        (untranslated) — stripped and re-attached verbatim."""
+        m = re.match(r"^(\[Loop \d+/\d+\] )(.*)$", text)
         prefix, body = (m.group(1), m.group(2)) if m else ("", text)
         self.status_label.setText(
-            f"{prefix}Krok {index + 1}/{total}: {body}")
+            self.tr("Step {}/{}: {}").format(
+                index + 1, total, body))
 
     def _on_finished(self) -> None:
-        self.status_label.setText("zakończono")
+        self.status_label.setText(self.tr("finished"))
         self.run_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
 
     def _on_stopped(self) -> None:
-        self.status_label.setText("przerwano")
+        self.status_label.setText(self.tr("stopped"))
         self.run_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
 
