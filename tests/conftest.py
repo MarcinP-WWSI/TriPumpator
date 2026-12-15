@@ -1,27 +1,31 @@
-"""Wspólne fixture'y testów TriPumpatora.
+"""Shared fixtures of the TriPumpator test suite.
 
-Zasady z epopei:
-    - fabryki (make_*), NIGDY instancje/zmienne na poziomie bloku —
-      licznik współdzielony między testami = IndexError (lekcja A3);
-    - env SIM ustawiany PRZED importem Automation (FakePyvium czyta
-      env w __init__ — importer musi go zdążyć);
-    - QApplication w qapp fixture — raz per test (pytest-qt nie używamy,
-      offscreen wystarczy; envy ustawiamy zanim ktokolwiek zaimportuje Qt);
-    - odłączenie FS: tmp_json dla JsonSettings/procedur.
+Rules from the epics:
+    - factories (make_*), NEVER instances/variables at module
+      level — a counter shared between tests = IndexError (A3);
+    - the SIM env set BEFORE importing Automation (FakePyvium reads
+      the env in __init__ — the importer must beat it);
+    - QApplication in the qapp fixture — once per session (we do
+      not use pytest-qt; offscreen is enough);
+    - qapp is AUTOUSE: any single file/test can be run standalone
+      (a QWidget without a QApplication = a hard Qt abort; found:
+      test_session/test_selector_window run alone);
+    - FS detached: tmp_path for JsonSettings/procedures.
 """
 
 import os
 import sys
 from pathlib import Path
 
-# pytest nie dodaje rootdir do sys.path (core/ui nie są instalowane
-# jako pakiet — dodajemy jawnie, zanim cokolwiek zaimportuje 'core')
+# pytest does not add rootdir to sys.path (core/ui are not an
+# installed package — add it explicitly, before anything imports
+# 'core')
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("SIM", "1")
 
-# .env (dev): SIM timing-i — przed importem Automation
+# .env (dev): SIM timings — before the Automation import
 try:
     from dotenv import load_dotenv
     load_dotenv(Path(__file__).resolve().parent.parent / ".env")
@@ -31,22 +35,35 @@ except ImportError:
 import pytest
 
 
-
 @pytest.fixture(scope="session")
 def qapp():
-    """QApplication dla wszystkich testów Qt (offscreen).
+    """QApplication for all Qt tests (offscreen).
 
-    scope=session — jeden event loop na całą sesję pytesta; w testach
-    z wątkami wołamy app.processEvents() przez wait_for (fixture).
+    scope=session — one event loop per the whole pytest session; in
+    tests with threads we call app.processEvents() via wait_for.
     """
     from PyQt6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
     yield app
 
 
+@pytest.fixture(autouse=True)
+def _qapp_always(qapp):
+    """AUTOUSE: the QApplication must exist before EVERY test — also
+    the ones that do not declare qapp.
+
+    Reason: in a full alphabetical run, earlier files (device_window)
+    happened to create QApplication first; a single file run crashed
+    with a hard Qt abort ('QWidget: Must construct a QApplication
+    before a QWidget') — found on test_session and
+    test_selector_window run standalone.
+    """
+    yield
+
+
 @pytest.fixture
 def wait_for(qapp):
-    """Pętla czekania: processEvents + sleep (dostarcza QTimery/QThread)."""
+    """Wait loop: processEvents + sleep (delivers QTimers/QThread)."""
     import time
 
     def _wait(cond, timeout: float = 5.0) -> bool:
@@ -63,27 +80,12 @@ def wait_for(qapp):
 
 @pytest.fixture
 def fake_handle_cls():
-    """Fabryka FakeHandle — świeża klasa per test (nie instancja!).
+    """FakeHandle factory — a fresh CLASS per test (not an
+    instance!).
 
-    (lekcja z A3: instancje na poziomie bloku współdzielone między
-    testami = przeleciały stany)
+    (the A3 lesson: module-level instances shared between tests
+    leaked state)
     """
-    from PyQt6.QtCore import QObject, pyqtSignal
-    from core.pump.base import PumpCapabilities
-
-    class FakeHandle(QObject):
-        status = pyqtSignal(object)
-        version = pyqtSignal(str)
-        error = pyqtSignal(str)
-        online = pyqtSignal()
-        offline = pypyqtSignal = pyqtSignal()  # <- to nie zadziała, poprawka niżej
-
-    return FakeHandle
-
-
-@pytest.fixture
-def fake_handle_cls():
-    """Fabryka FakeHandle — świeża klasa per test."""
     from PyQt6.QtCore import QObject, pyqtSignal
     from core.pump.base import PumpCapabilities
 
@@ -122,7 +124,7 @@ def fake_handle_cls():
 
 @pytest.fixture
 def fake_handle(fake_handle_cls):
-    """Instancja per test (fabryka → instancja)."""
+    """An instance per test (factory -> instance)."""
     return fake_handle_cls()
 
 
@@ -140,5 +142,5 @@ def fake_settings_cls():
 
 @pytest.fixture
 def fake_settings(fake_settings_cls):
-    """Instancja per test (funkcja → obiekt)."""
+    """An instance per test (function -> object)."""
     return fake_settings_cls()

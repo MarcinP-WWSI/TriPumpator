@@ -23,11 +23,11 @@ from PyQt6.QtCore import pyqtSignal, Qt
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
     QDialogButtonBox, QDoubleSpinBox, QFileDialog, QGridLayout,
-    QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow,
-    QMessageBox, QPushButton, QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QMainWindow, QPushButton, QVBoxLayout, QWidget,
 )
 
-from core.pump.base import PumpCapabilities, PumpStatus
+from core.pump.base import PumpCapabilities
 from core.pump.worker import PumpHandle
 from core.proc.runner import ProcedureRunner
 from core.proc.steps import (
@@ -39,7 +39,6 @@ from core.proc.storage import (
     save_procedure,
 )
 
-_TIME_UNITS = ("s", "min", "h")
 
 
 def _spin(lo=0.0, hi=99999.0, dec=3, val=1.0) -> QDoubleSpinBox:
@@ -87,7 +86,7 @@ class _StepDialog(QDialog):
             self.count_spin = _spin(1, 999, 0, float(step.count))
             lay.addWidget(self.count_spin)
         elif isinstance(step, ConditionStep):
-            from core.proc.steps import CONDITIONS, ON_TIMEOUT
+            from core.proc.steps import ON_TIMEOUT
             lay.addWidget(QLabel(self.tr("Condition:")))
             self.cond_combo = QComboBox()
             # DATA = CondCmd: identity lookups never go through
@@ -222,15 +221,16 @@ class _StepDialog(QDialog):
         lay.addWidget(buttons)
 
     def _on_cond_changed(self, index: int) -> None:
-        """Show/hide argument fields per condition (DISPENSED_GE only).
-        Decides on the item DATA — the label text is translatable."""
+        """Show/hide argument fields per condition (DISPENSED_GE
+        only). Decides on the item DATA — the label text is
+        translatable."""
         from core.proc.steps import CondCmd
         cond = self.cond_combo.itemData(index)
         has_args = cond is CondCmd.DISPENSED_GE
         self.cond_value_spin.setVisible(has_args)
         self.cond_unit_combo.setVisible(has_args)
-        # no label needed — the spin appears right under "Pump:"
-        # UX touch: describe the value
+        # UX touch: describe the value (the spin appears right
+        # under "Pump:", no label needed)
         self.cond_value_spin.setToolTip(
             self.tr("dispensed volume threshold (mL/µL)")
             if has_args else "")
@@ -253,7 +253,6 @@ class _StepDialog(QDialog):
             return LoopStartStep(int(self.count_spin.value()))
         if isinstance(self._step, ConditionStep):
             return self._cond_result_step(self._step)
-        spec = PROC_COMMANDS[self._step.cmd]
         args = {}
         for name, w in self._fields.items():
             if isinstance(w, QComboBox):
@@ -306,11 +305,16 @@ class ProgramatorWindow(QMainWindow):
         pal_col = QVBoxLayout()
         pal_col.addWidget(QLabel(self.tr("Commands:")))
         self.palette = QListWidget()
-        # DATA = ProcCmd (None = the condition entry): identity via
-        # data, never via translated text.
+        # QListWidget.addItem has NO (text, data) overload (unlike
+        # QComboBox) — the command identity rides in
+        # QListWidgetItem.setData.
         for cmd, spec in PROC_COMMANDS.items():
-            self.palette.addItem(self.tr(spec.label), cmd)
-        self.palette.addItem(self.tr("Condition…"), None)
+            it = QListWidgetItem(self.tr(spec.label))
+            it.setData(Qt.ItemDataRole.UserRole, cmd)
+            self.palette.addItem(it)
+        it = QListWidgetItem(self.tr("Condition…"))
+        it.setData(Qt.ItemDataRole.UserRole, None)
+        self.palette.addItem(it)
         self.palette.itemClicked.connect(self._on_palette)
         pal_col.addWidget(self.palette)
         cols.addLayout(pal_col, 1)
