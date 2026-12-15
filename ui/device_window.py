@@ -1,30 +1,39 @@
-"""Okno jednej pompy: UI z Designera (pyuic6), mowa wyłącznie w Op.
+"""One pump window: UI from Designer (pyuic6), speaks in Op only.
 
-Kontrakt:
-    PumpWindow(pump_id, handle) — podpina się pod sygnały handle;
-    detach() — rozłącza sygnały (używa Session przy usuwaniu pompy);
-    closed  — sygnał dla Session, gdy użytkownik zamknie okno.
+Contract:
+    PumpWindow(pump_id, handle) — subscribes to the handle signals;
+    detach() — disconnects the signals (used by Session when
+              removing a pump);
+    closed  — a signal for Session when the user closes the window.
 
-GEOMETRIA (kontrakt po epopei z pikselami):
-    - rozmiary i szerokości NADAJE Designer (.ui) — kod ich nie rusza;
-    - DWA stałe rozmiary okna: rozwinięty (= .ui, święty) i zwinięty;
-    - pomiar obu DOPERO w showEvent (przed pierwszym show layout
-      jest nieświeży — minimum/WM rozciągają okno; wykazane printem
-      [RETUNE] na MainPanelu: resize "dostaje" X, a okno po show
-      było inne);
-    - po pomiarze toggl = setFixedSize(zapamiętany) — zero pomiarów
-      po drodze, zero ghost growth.
+GEOMETRY (the contract after the pixel epic):
+    - sizes and widths are set by the Designer (.ui) — code never
+      touches them;
+    - TWO fixed window sizes: expanded (= .ui, sacred) and
+      collapsed;
+    - the EXPANDED size is captured right after setupUi (the
+      Designer geometry, before restoreGeometry/adjustSize can
+      overwrite it — a session ended collapsed saves a collapsed
+      geometry and restore happens BEFORE show);
+    - the COLLAPSED size is measured in showEvent via adjustSize
+      (before the first show the layout is stale — minimum/WM
+      stretch the window; proven by the [RETUNE] print on
+      MainPanel);
+    - after measuring, the toggle = setFixedSize(saved) — no
+      measurements along the way, no ghost growth.
 
-Target: tryb Ciągły/Objętość/Czas wg capabilities; combobox trybu
-jest WYŁĄCZNIE wejściem użytkownika (poll go nie rusza); stan pompy
-pokazuje etykieta "Aktualnie". Ustawienie jednego targetu czyści
-drugi (Quick Start: volume ALBO czas).
+Target: Continuous/Volume/Time modes per capabilities; the mode
+combo is EXCLUSIVELY user input (poll never touches it); the pump
+state is shown by the "Current" labels. Setting one target clears
+the other (Quick Start: volume OR time). Mode identity rides in
+item DATA — the displayed text is translatable.
 
-Bieg blokuje parametry kontekstowe: średnicę, siłę i target —
-realne pompy i tak odrzucają te komendy w biegu.
+A run blocks the contextual parameters: diameter, force and
+target — the real pumps reject those commands while running
+anyway.
 
-Dozowanie: licznik pompy (autorytatywny) + szacunek lokalny obok.
-Programowe modyfikacje kontrolek pod flagą _syncing.
+Dispensing: the pump's counter (authoritative) + a local estimate
+beside it. Programmatic control changes under the _syncing flag.
 """
 
 from __future__ import annotations
@@ -34,7 +43,7 @@ from collections.abc import Callable
 
 from PyQt6.QtCore import pyqtSignal, Qt
 from PyQt6.QtWidgets import (
-    QMessageBox, QWidget, QWIDGETSIZE_MAX,
+    QMessageBox, QWidget,
 )
 
 from core.pump.base import (
@@ -44,19 +53,19 @@ from core.pump.base import (
 from ui.selector_window import JsonSettings
 from ui.ui_pump_window import Ui_PumpWindow
 
-MODE_CONT = "Ciągły"
-MODE_VOL = "Objętość"
-MODE_TIME = "Czas"
+MODE_CONT = "Continuous"
+MODE_VOL = "Volume"
+MODE_TIME = "Time"
 TIME_UNITS = ("s", "min", "h")
 
 FORCE_HINT = (
-    "<b>Zalecenia producenta</b> (Harvard):\n <br>"
-    "<b>plastik</b> ≤20 ml ~50%, >20 ml ~100%\n <br>"
-    "<b>szkło/szkło</b> ≤20 ml 20–30%, >20 ml 30–50%\n <br>"
-    "<b>szkło/plastik</b> ≤250 µl 30%, ≤5 ml 50%\n <br>"
-    "<b>stal</b> 100%.\n <br>"
-    "<b>Minimum ~20% (tarcie mechanizmu).</b>\n <br>"
-    "<b>Szklane strzykawki = NISKA wartość!</b> <br>"
+    "<b>Manufacturer recommendations</b> (Harvard):\n <br>"
+    "<b>plastic</b> ≤20 ml ~50%, >20 ml ~100%\n <br>"
+    "<b>glass/glass</b> ≤20 ml 20–30%, >20 ml 30–50%\n <br>"
+    "<b>glass/plastic</b> ≤250 µl 30%, ≤5 ml 50%\n <br>"
+    "<b>steel</b> 100%.\n <br>"
+    "<b>Minimum ~20% (mechanism friction).</b>\n <br>"
+    "<b>Glass syringes = LOW value!</b> <br>"
 )
 
 ALARM_STYLE = (
@@ -73,8 +82,8 @@ class PumpWindow(QWidget):
     def __init__(self, pump_id, handle, confirm_purge=None,
                  settings=None, parent=None):
         super().__init__(parent)
-        # Tool window: bez wpisu w pasku zadań (Alt-Tab wiecej zwięzłe);
-        # zapis pozycji w tripumpator.json robi Session (patrz niżej)
+        # Tool window: no taskbar entry (a terser Alt-Tab); position
+        # saving to tripumpator.json is done by Session (see below)
         self.setWindowFlag(Qt.WindowType.Tool, True)
         self._handle = handle
         self._syncing = False
@@ -86,19 +95,25 @@ class PumpWindow(QWidget):
         self._last_ts = None
         self._pump_id = pump_id
 
-
-
-        # 1. UI w całości z Designera — kod NIE rusza geometrii
+        # 1. the UI entirely from Designer — code does NOT touch
+        #    geometry
         self.ui = Ui_PumpWindow()
         self.ui.setupUi(self)
-        self.setWindowTitle(f"Pompa {pump_id} — {caps.name}")
+        self.setWindowTitle(self.tr("Pump {} — {}").format(
+            pump_id, caps.name))
 
-        # rozmiary: dopiero showEvent zna prawdę (patrz _measure_sizes)
+        # The SACRED Designer size: the geometry right after
+        # setupUi, before anyone (Session's restoreGeometry /
+        # adjustSize) can overwrite it. This solves sessions ended
+        # collapsed: restoreGeometry (BEFORE show) gives the window
+        # its saved, collapsed size — showEvent must know the
+        # expanded size from the Designer, not from the window.
         self._size_expanded = (self.width(), self.height())
         self._size_collapsed: tuple[int, int] | None = None
-        self._pending_collapse: bool = False  # stan restorowany przed show
+        self._pending_collapse: bool = False  # state restored pre-show
 
-        # 2. aliasy: reszta kodu i testy czytają jak dotąd
+        # 2. aliases: the rest of the code and the tests read as
+        #    before
         for name in ("link_label", "model_label", "version_label",
                      "collapse_btn", "alarm_banner", "settings_box",
                      "dir_combo", "dir_cur", "rate_spin", "rate_unit",
@@ -112,19 +127,20 @@ class PumpWindow(QWidget):
                      "error_label"):
             setattr(self, name, getattr(self.ui, name))
 
-        # 3. widoczność wg capabilities (PRZED pomiarami w showEvent!)
+        # 3. visibility per capabilities (BEFORE the measurements in
+        #    showEvent!)
         self._apply_caps_visibility(caps)
 
-        # 3b. dane dynamiczne wg capabilities (Designer daje puste
-        #     kontrolki — to warstwa, którą stare _build_ui robiło,
-        #     a nowa musi robić tuż po widocznościach)
+        # 3b. dynamic data per capabilities (Designer gives empty
+        #     controls — the layer the old _build_ui used to build;
+        #     the new one must do it right after the visibilities)
         self._populate(caps)
 
-        # 4. connecty — zawsze w kodzie
+        # 4. connects — always in code
         self.collapse_btn.toggled.connect(self._on_collapse)
         self.dir_combo.currentTextChanged.connect(self._on_direction)
         self.set_rate_btn.clicked.connect(self._on_set_rate)
-        self.target_mode.currentTextChanged.connect(self._on_target_mode)
+        self.target_mode.currentIndexChanged.connect(self._on_target_mode)
         self.set_target_btn.clicked.connect(self._on_set_target)
         self.set_dia_btn.clicked.connect(self._on_set_diameter)
         self.set_force_btn.clicked.connect(self._on_set_force)
@@ -133,35 +149,40 @@ class PumpWindow(QWidget):
         self.start_btn.clicked.connect(lambda: self._submit(Op.START))
         self.stop_btn.clicked.connect(lambda: self._submit(Op.STOP))
 
-        # 5. restor zwinięcia PER OKNO: każda pompa ma swój klucz
-        #    (globalny klucz uzasiadłby trzy okna jednym togiem).
-        #    APLIKACJA w showEvent — przed show setFixedSize niepewny.
+        # 5. collapse restore PER WINDOW: each pump has its own key
+        #    (a global key would yoke three windows with one
+        #    toggle). APPLIED in showEvent — setFixedSize before
+        #    show is unreliable.
         self._pending_collapse = bool(self._settings.value(
             f"pump{pump_id}_settings_collapsed", False))
 
         self._attach()
 
-    # ---------------------------------------------------- geometria/show
+    # ---------------------------------------------------- geometry/show
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
         if self._size_collapsed is not None:
-            return  # już zmierzone (ponowny show)
-        # ZWINIĘTY rozmiar — jak dotąd: adjustSize pyta layout
-        # (jedyne wiarygodne źródło; stara lekcja z pomiarem przed show).
+            return  # already measured (repeated show)
+        # The COLLAPSED size — as before: adjustSize asks the layout
+        # (the only reliable source; the old lesson about measuring
+        # before show).
         self.settings_box.setVisible(False)
         self.adjustSize()
         self._size_collapsed = (self.width(), self.height())
-        # Cofnij do rozwiniętego: restoreGeometry mógł zostawić
-        # zwinięty rozmiar z poprzedniej sesji, a adjustSize przed
-        # chwilą go nadpisał. _apply_collapse poniżej ustawi właściwe.
+        # Step back to expanded: restoreGeometry may have left the
+        # collapsed size from the previous session, and adjustSize
+        # just overwrote it. _apply_collapse below sets the right
+        # one.
         self.settings_box.setVisible(True)
         self.resize(*self._size_expanded)
 
-        # sync PRZYCISKU z restorowanym stanem okna: Designer startuje
-        # unchecked; bez tego restor collapsed=True zostawia przycisk
-        # unchecked i PIERWSZY klik toggluje False->True (= zwija
-        # już-zwinięte). blockSignals: restor nie odpala _on_collapse.
+        # Sync the BUTTON with the restored window state: Designer
+        # starts unchecked; without this a restored collapsed=True
+        # leaves the button unchecked and the FIRST click toggles
+        # False->True (= collapses an already-collapsed window)
+        # instead of expanding. blockSignals: the restore does not
+        # fire _on_collapse.
         self.collapse_btn.blockSignals(True)
         self.collapse_btn.setChecked(self._pending_collapse)
         self.collapse_btn.blockSignals(False)
@@ -169,9 +190,9 @@ class PumpWindow(QWidget):
         self._apply_collapse(self._pending_collapse)
 
     def _apply_collapse(self, collapsed: bool) -> None:
-        """Zwiń/rozwiń: jeśli rozmiary jeszcze nie zmierzone (okno
-        niewidoczne — tylko zapamiętaj stan), w przeciwnym razie
-        setFixedSize na zapamiętany rozmiar danego stanu."""
+        """Collapse/expand: if the sizes are not measured yet (the
+        window invisible — just remember the state), otherwise
+        setFixedSize to the remembered size of the given state."""
         if self._size_expanded is None:
             self._pending_collapse = collapsed
             return
@@ -203,15 +224,16 @@ class PumpWindow(QWidget):
         u.set_force_btn.setVisible(caps.force_setting)
         u.force_cur.setVisible(caps.force_setting)
         u.purge_btn.setVisible(caps.purge)
-        # dozowanie — LUKA MIGRACYJNA (wykryta testem w_mini): stare
-        # _build_ui tworzyło te widgety tylko przy dispensed_query;
-        # Designer daje je zawsze -> capabilities je chowają
+        # dispensing — MIGRATION GAP (found by the w_mini test): the
+        # old _build_ui created these widgets only with
+        # dispensed_query; Designer always provides them ->
+        # capabilities hide them
         has_disp = caps.dispensed_query
         for w in (u.disp_row_hdr, u.disp_hdr, u.est_hdr,
                   u.disp_label, u.est_label, u.clear_btn):
             w.setVisible(has_disp)
 
-    # ------------------------------------------------------------ sygnały
+    # ------------------------------------------------------------ signals
 
     def _attach(self) -> None:
         h = self._handle
@@ -233,7 +255,7 @@ class PumpWindow(QWidget):
             except TypeError:
                 pass
 
-    # --------------------------------------------------------- handlery GUI
+    # --------------------------------------------------------- GUI handlers
 
     def _on_direction(self, text: str) -> None:
         if self._syncing:
@@ -249,12 +271,15 @@ class PumpWindow(QWidget):
         self._show_error("")
         self._submit(Op.SET_RATE, value=value, unit=unit)
 
-    def _on_target_mode(self, mode: str) -> None:
-        """Rekonfiguruj jednostki/dostępność spinu wg trybu.
+    def _on_target_mode(self, index: int) -> None:
+        """Reconfigure units/spin availability per mode.
 
-        Wyłączone wejście: tryb Ciągły ALBO pompa w biegu (parametry
-        kontekstowe zablokowane — realne pompy je odrzucają w biegu).
+        Decides on the item DATA (the displayed text is
+        translatable). Disabled input: Continuous mode OR a running
+        pump (contextual parameters blocked — the real pumps reject
+        them while running anyway).
         """
+        mode = self.target_mode.itemData(index)
         caps = self._handle.capabilities
         self.target_unit.clear()
         if mode == MODE_VOL:
@@ -267,14 +292,14 @@ class PumpWindow(QWidget):
 
     def _on_set_target(self) -> None:
         caps = self._handle.capabilities
-        mode = self.target_mode.currentText()
+        mode = self.target_mode.currentData()
         if mode == MODE_CONT:
             if caps.target_volume:
                 self._submit(Op.SET_TARGET_VOLUME, volume=0)
             if caps.target_time:
                 self._submit(Op.SET_TARGET_TIME, seconds=0)
         elif mode == MODE_VOL:
-            if caps.target_time:      # Quick Start: volume ALBO czas
+            if caps.target_time:      # Quick Start: volume OR time
                 self._submit(Op.SET_TARGET_TIME, seconds=0)
             kw = {"volume": self.target_spin.value()}
             if self.target_unit.count():
@@ -305,11 +330,12 @@ class PumpWindow(QWidget):
 
     def _default_confirm_purge(self) -> bool:
         return QMessageBox.question(
-            self, "Purge",
-            "Purge = pełna prędkość w bieżącym kierunku. Kontynuować?"
+            self, self.tr("Purge"),
+            self.tr("Purge = full speed in the current direction. "
+                    "Continue?")
         ) == QMessageBox.StandardButton.Yes
 
-    # --------------------------------------------------------- sloty statusu
+    # --------------------------------------------------------- status slots
 
     def on_status(self, st: PumpStatus) -> None:
         caps = self._handle.capabilities
@@ -318,7 +344,8 @@ class PumpWindow(QWidget):
             self._running = bool(st.running)
 
             if st.alarm:
-                self.alarm_banner.setText(f"⚠ ALARM: {st.alarm}")
+                self.alarm_banner.setText(
+                    self.tr("⚠ ALARM: {}").format(st.alarm))
                 self.alarm_banner.setStyleSheet(ALARM_STYLE)
             else:
                 self.alarm_banner.setText(" ")
@@ -332,8 +359,9 @@ class PumpWindow(QWidget):
             if st.direction and self.dir_cur is not None:
                 self.dir_cur.setText(st.direction)
 
-            # parametry kontekstowe: blokada w biegu (AL-1000/P11 i tak
-            # odrzucają — blokada zamiast błędu w pasku)
+            # contextual parameters: blocked while running
+            # (AL-1000/P11 reject them anyway — the block replaces
+            # an error in the strip)
             if self.dia_spin is not None:
                 self.dia_spin.setEnabled(not st.running)
                 self.set_dia_btn.setEnabled(not st.running)
@@ -341,15 +369,16 @@ class PumpWindow(QWidget):
                 self.force_spin.setEnabled(not st.running)
                 self.set_force_btn.setEnabled(not st.running)
             if self.target_spin is not None:
-                active = self.target_mode.currentText() != MODE_CONT
+                active = self.target_mode.currentData() != MODE_CONT
                 ok = active and not st.running
                 self.target_spin.setEnabled(ok)
                 self.target_unit.setEnabled(ok)
                 self.set_target_btn.setEnabled(not st.running)
-            # UWAGA: target_mode NIE jest ruszany — to wejście
-            # użytkownika; stan pompy pokazuje target_cur niżej
+            # NOTE: target_mode is NOT touched — it is user input;
+            # the pump state is shown by target_cur below
 
-            # szacunek: rate × dt od ostatniego statusu (tylko w biegu)
+            # estimate: rate × dt since the last status (running
+            # only)
             now = time.monotonic()
             if self._last_ts is not None:
                 dt = now - self._last_ts
@@ -375,7 +404,7 @@ class PumpWindow(QWidget):
             if st.force is not None and self.force_cur is not None:
                 self.force_cur.setText(f"{st.force:g} %")
 
-            # target: TYLKO etykieta stanu pompy (obie wartości, jeśli są)
+            # target: ONLY the pump-state label (both values if set)
             if self.target_cur is not None:
                 parts = []
                 if st.target_volume is not None:
@@ -384,7 +413,8 @@ class PumpWindow(QWidget):
                 if st.target_time is not None:
                     parts.append(fmt_duration(st.target_time))
                 self.target_cur.setText(
-                    " | ".join(parts) if parts else "ciągła")
+                    " | ".join(parts) if parts
+                    else self.tr("continuous"))
 
             if not caps.set_rate_while_running:
                 for w in (self.rate_spin, self.rate_unit,
@@ -409,7 +439,7 @@ class PumpWindow(QWidget):
         self.link_label.setStyleSheet(
             "font-weight: bold; color: #b71c1c;")
 
-    # ------------------------------------------------------------ pomocnicze
+    # ------------------------------------------------------------ helpers
 
     def _reset_est(self) -> None:
         self._est = {"INF": 0.0, "WDR": 0.0}
@@ -417,11 +447,12 @@ class PumpWindow(QWidget):
 
     def _submit(self, op: Op, **kw) -> None:
         if not self._handle.submit(op, **kw):
-            self._show_error("pompa niedostępna (kolejka martwa)")
+            self._show_error(
+                self.tr("pump unavailable (queue dead)"))
 
     def _show_error(self, msg: str) -> None:
         self.error_label.setText(msg)
-        self.error_label.setToolTip(msg)   # pełna treść; label ma 2 linie
+        self.error_label.setToolTip(msg)   # full text; label has 2 lines
 
     def closeEvent(self, event) -> None:
         self.closed.emit()
@@ -429,14 +460,14 @@ class PumpWindow(QWidget):
 
 
     def _populate(self, caps) -> None:
-        """Wypełnij kontrolki danymi z capabilities + wartości startowe.
+        """Fill the controls with capabilities data + start values.
 
-        Luka migracyjna z _build_ui: Designer daje PUSTE combo i spiny
-        bez zakresów — bez tej metody GUI jest martwe (pad asercji
-        itemText == [Ciągły, Objętość, Czas]). Kod NIE rusza geometrii
-        (kontrakt z Designera) — tylko dane i zakresy.
+        Migration gap from _build_ui: Designer gives EMPTY combos
+        and spins without ranges — without this method the GUI is
+        dead (an itemText assertion pad). Code does NOT touch
+        geometry (the Designer contract) — only data and ranges.
         """
-        # kierunek
+        # direction
         self.dir_combo.addItems(list(caps.directions))
         # rate
         self.rate_unit.addItems(list(caps.rate_units))
@@ -444,48 +475,48 @@ class PumpWindow(QWidget):
         hi = caps.rate_max if caps.rate_max != float("inf") else 99999.0
         self.rate_spin.setRange(lo, hi)
         self.rate_spin.setDecimals(3)
-        # target: tryby + jednostki (jak _on_target_mode, ale startowo)
+        # target: modes (DATA = mode id, text translatable) + units
         modes = [MODE_CONT]
         if caps.target_volume:
             modes.append(MODE_VOL)
         if caps.target_time:
             modes.append(MODE_TIME)
-        self.target_mode.addItems(modes)
+        for m in modes:
+            self.target_mode.addItem(self.tr(m), m)
         self.target_spin.setRange(0.0, 99999.0)
         self.target_spin.setDecimals(3)
-        self._on_target_mode(self.target_mode.currentText())  # unit combo
-        # średnica
+        self._on_target_mode(self.target_mode.currentIndex())  # units
+        # diameter
         if caps.diameter_setting:
             dlo, dhi = caps.diameter_range
             self.dia_spin.setRange(dlo, dhi)
             self.dia_spin.setDecimals(2)
             self.dia_spin.setValue(dhi / 2.0)
-        # siła
+        # force
         if caps.force_setting:
             self.force_spin.setValue(50)
-        # startowe teksty (Designerowe placeholdery do wyciszenia)
+        # start texts (Designer placeholders muted)
         self.alarm_banner.setText(" ")
         self.alarm_banner.setStyleSheet(BANNER_IDLE_STYLE)
         self.error_label.setText("")
         self.error_label.setToolTip("")
-        # teksty "Aktualnie" — zamiast Designerowego "TextLabel"
+        # "Current" texts — instead of the Designer "TextLabel"
         for lbl in (self.dir_cur, self.rate_cur, self.target_cur,
                     self.dia_cur, self.force_cur,
                     self.disp_label, self.est_label):
             lbl.setText("—")
         self.version_label.setText("")
-        self.disp_hdr.setText("z pompy")
-        self.est_hdr.setText("szacunek")
-        self.disp_row_hdr.setText("Dozowane:")
-        # tooltipy
-        self.force_cur.setToolTip(FORCE_HINT)
-        self.disp_label.setToolTip(
-            "Licznik pompy (autorytatywny; jednostki auto-skalowane)")
-        self.est_label.setToolTip(
-            "Szacunek lokalny: ustawiony rate × czas.\n"
-            "Nie zna prędkości purge (zaniża); rozjazd z licznikiem\n"
-            "pompy = stall / purge / zgubiona komenda.")
-        self.collapse_btn.setToolTip(
-            "Zwiń/rozwiń pola ustawiania.\n"
-            "Aktualne wartości, dozowanie i stery zostają widoczne.")
-
+        self.disp_hdr.setText(self.tr("from pump"))
+        self.est_hdr.setText(self.tr("estimate"))
+        self.disp_row_hdr.setText(self.tr("Dispensed:"))
+        # tooltips
+        self.force_cur.setToolTip(self.tr(FORCE_HINT))
+        self.disp_label.setToolTip(self.tr(
+            "The pump's counter (authoritative; units auto-scaled)"))
+        self.est_label.setToolTip(self.tr(
+            "Local estimate: set rate × time.\n"
+            "Knows no purge speed (underestimates); divergence from\n"
+            "the pump counter = stall / purge / a lost command."))
+        self.collapse_btn.setToolTip(self.tr(
+            "Collapse/expand the setting fields.\n"
+            "Current values, dispensing and controls stay visible."))

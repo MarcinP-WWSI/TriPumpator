@@ -5,11 +5,11 @@ Rules from the epics:
       level — a counter shared between tests = IndexError (A3);
     - the SIM env set BEFORE importing Automation (FakePyvium reads
       the env in __init__ — the importer must beat it);
-    - QApplication in the qapp fixture — once per session (we do
-      not use pytest-qt; offscreen is enough);
-    - qapp is AUTOUSE: any single file/test can be run standalone
-      (a QWidget without a QApplication = a hard Qt abort; found:
-      test_session/test_selector_window run alone);
+    - QApplication created at CONFTEST IMPORT TIME — before test
+      collection, imports and any fixture resolution. A QWidget
+      without a QApplication is a hard Qt abort; fixture-based
+      creation proved order-fragile (found: test_session and
+      test_selector_window crashing standalone);
     - FS detached: tmp_path for JsonSettings/procedures.
 """
 
@@ -34,31 +34,19 @@ except ImportError:
 
 import pytest
 
+# ----------------------------------------------------------------
+# QApplication AT IMPORT TIME: exists before ANY test, ANY import,
+# ANY fixture. The qapp fixture below just hands over the instance.
+# ----------------------------------------------------------------
+from PyQt6.QtWidgets import QApplication
+
+_QAPP = QApplication.instance() or QApplication([])
+
 
 @pytest.fixture(scope="session")
 def qapp():
-    """QApplication for all Qt tests (offscreen).
-
-    scope=session — one event loop per the whole pytest session; in
-    tests with threads we call app.processEvents() via wait_for.
-    """
-    from PyQt6.QtWidgets import QApplication
-    app = QApplication.instance() or QApplication([])
-    yield app
-
-
-@pytest.fixture(autouse=True)
-def _qapp_always(qapp):
-    """AUTOUSE: the QApplication must exist before EVERY test — also
-    the ones that do not declare qapp.
-
-    Reason: in a full alphabetical run, earlier files (device_window)
-    happened to create QApplication first; a single file run crashed
-    with a hard Qt abort ('QWidget: Must construct a QApplication
-    before a QWidget') — found on test_session and
-    test_selector_window run standalone.
-    """
-    yield
+    """The QApplication created at conftest import time."""
+    yield _QAPP
 
 
 @pytest.fixture

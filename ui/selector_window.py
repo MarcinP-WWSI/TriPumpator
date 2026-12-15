@@ -118,7 +118,11 @@ class _Row(QWidget):
     def _caps(self):
         # Identity via item DATA — the displayed name is
         # translatable and never used for lookups.
-        return REGISTRY[self.model_cb.currentData()]
+        # NOTE: .capabilities! REGISTRY holds driver CLASSES;
+        # returning the class here crashed apply_caps (found by
+        # test_default_row_al: 'AL1000Driver has no attribute
+        # diameter_setting').
+        return REGISTRY[self.model_cb.currentData()].capabilities
 
     def apply_caps(self) -> None:
         """Show/hide the setup fields and set the ranges per model.
@@ -353,7 +357,7 @@ class SelectorWindow(QDialog):
         self._settings.setValue("al1000_safe_mode",
                                 self.safe_mode_chk.isChecked())
         self._settings.setValue("poll_period",
-                               float(self.poll_spin.value()))
+                                float(self.poll_spin.value()))
         self.session_requested.emit(cfg)
         self.accept()
 
