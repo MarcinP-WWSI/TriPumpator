@@ -1,6 +1,6 @@
-"""Testy storage procedur — przeniesione wprost z __main__.
+"""Tests for procedure storage — ported from __main__.
 
-tmp_path z pytesta zamiast tempfile (fixture wbudowany).
+tmp_path from pytest instead of tempfile (built-in fixture).
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from core.pump.demo import DemoDriver
 
 @pytest.fixture
 def proc():
-    """Pełna paleta typów kroków (spójna struktura pętli)."""
+    """Full palette of step types (consistent loop structure)."""
     return [
         CommandStep(ProcCmd.SET_RATE, (1, 2),
                     {"value": 100.5, "unit": "mL/h"}),
@@ -57,14 +57,14 @@ def test_schema_version_rejected(proc, tmp_path):
     raw["version"] = 99
     p3 = tmp_path / "future.proc.json"
     p3.write_text(json.dumps(raw), "utf-8")
-    with pytest.raises(ProcStorageError, match="wersja"):
+    with pytest.raises(ProcStorageError, match="schema"):
         load_procedure(p3)
 
 
 @pytest.mark.parametrize("mutate,needle", [
-    (lambda r: r["steps"][0].update(cmd="BOGUS"), "komenda"),
-    (lambda r: r["steps"][4].update(cond="BOGUS"), "warunek"),
-    (lambda r: r["steps"][0].update(kind="bogus"), "rodzaj"),
+    (lambda r: r["steps"][0].update(cmd="BOGUS"), "command"),
+    (lambda r: r["steps"][4].update(cond="BOGUS"), "condition"),
+    (lambda r: r["steps"][0].update(kind="bogus"), "kind"),
 ])
 def test_strict_kinds(proc, tmp_path, mutate, needle):
     p = tmp_path / "demo.proc.json"
@@ -93,11 +93,11 @@ def test_defaults_on_load(proc, tmp_path):
 
 
 def test_missing_broken_no_steps(tmp_path):
-    with pytest.raises(ProcStorageError, match="brak pliku"):
+    with pytest.raises(ProcStorageError, match="no such file"):
         load_procedure(tmp_path / "missing.proc.json")
 
     (tmp_path / "broken.proc.json").write_text("{nie", "utf-8")
-    with pytest.raises(ProcStorageError, match="odczyt"):
+    with pytest.raises(ProcStorageError, match="read"):
         load_procedure(tmp_path / "broken.proc.json")
 
     (tmp_path / "nosteps.proc.json").write_text(
@@ -127,8 +127,8 @@ def test_pump_none_and_legacy(tmp_path):
     assert back[0].pump is None and back[0].timeout_s == 30.0
 
     raw = json.loads((tmp_path / "meas.proc.json").read_text("utf-8"))
-    del raw["steps"][0]["pump"]             # legacy: brak klucza
+    del raw["steps"][0]["pump"]             # legacy: key missing
     (tmp_path / "legacy.proc.json").write_text(
         json.dumps(raw), "utf-8")
     back2 = load_procedure(tmp_path / "legacy.proc.json")
-    assert back2[0].pump is None           # default z dataclassy
+    assert back2[0].pump is None           # dataclass default

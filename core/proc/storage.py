@@ -1,12 +1,12 @@
-"""Persystencja procedur Programatora: JSON, schemat wersjonowany.
+"""Procedure persistence for the Programator: JSON, versioned schema.
 
-Plik: {"version": 1, "steps": [ {"kind": ...}, ... ]}
-Rodzaje kroków: command | loop_start | loop_end | condition.
-Zapis atomowy (tmp+replace); odczyt strict: nieznany identyfikator
-komendy/warunku/kind = błąd (plik "z przyszłości" nie wykona się
-po cichu). Walidacji logicznej wobec caps NIE robi storage — robi
-ją Programator przy Run (plik z innego stanowiska wczytuje się
-do edycji, komunikaty wylecą z walidatora).
+File: {"version": 1, "steps": [ {"kind": ...}, ... ]}
+Step kinds: command | loop_start | loop_end | condition.
+Atomic write (tmp+replace); strict read: an unknown command/
+condition/kind identifier = error (a file "from the future" will
+not execute silently). Logical validation against caps is NOT done
+here — the Programator does it on Run (a file from another station
+loads for editing; the messages come from the validator).
 """
 
 from __future__ import annotations
@@ -29,11 +29,12 @@ _KINDS = ("command", "loop_start", "loop_end", "condition")
 
 
 class ProcStorageError(Exception):
-    """Błąd zapisu/odczytu procedury (opisywalny dla GUI)."""
+    """Procedure save/load error (describable for the GUI)."""
 
 
 def save_procedure(steps: list, path: Path | str) -> None:
-    """Zapisz procedurę (atomowo). Ścieżka bez .proc.json -> dopisana."""
+    """Save a procedure (atomically). Path without .proc.json ->
+    suffix appended."""
     path = _with_suffix(Path(path))
     data = {"version": SCHEMA_VERSION, "steps": [_dump(s) for s in steps]}
     try:
@@ -43,36 +44,36 @@ def save_procedure(steps: list, path: Path | str) -> None:
                        "utf-8")
         tmp.replace(path)
     except OSError as e:
-        raise ProcStorageError(f"zapis {path}: {e}") from e
+        raise ProcStorageError(f"write {path}: {e}") from e
 
 
 def load_procedure(path: Path | str) -> list:
-    """Wczytaj procedurę; strict na kind/cmd/cond, wersja sprawdzana."""
+    """Load a procedure; strict on kind/cmd/cond, version checked."""
     path = Path(path)
     if not path.exists() and not path.name.endswith(PROC_SUFFIX):
         path = _with_suffix(path)
     try:
         raw = json.loads(path.read_text("utf-8"))
     except FileNotFoundError as e:
-        raise ProcStorageError(f"brak pliku: {path}") from e
+        raise ProcStorageError(f"no such file: {path}") from e
     except (OSError, ValueError) as e:
-        raise ProcStorageError(f"odczyt {path}: {e}") from e
+        raise ProcStorageError(f"read {path}: {e}") from e
     if not isinstance(raw, dict) or "steps" not in raw:
-        raise ProcStorageError(f"{path}: brak pola 'steps'")
+        raise ProcStorageError(f"{path}: missing 'steps' field")
     version = raw.get("version")
     if version != SCHEMA_VERSION:
         raise ProcStorageError(
-            f"{path}: wersja schematu {version} != {SCHEMA_VERSION}")
+            f"{path}: schema version {version} != {SCHEMA_VERSION}")
     steps = []
     for i, item in enumerate(raw["steps"], start=1):
         try:
             steps.append(_load(item))
         except ProcStorageError as e:
-            raise ProcStorageError(f"krok {i} w {path}: {e}") from e
+            raise ProcStorageError(f"step {i} in {path}: {e}") from e
     return steps
 
 
-# ------------------------------------------------------------ (de)serializacja
+# ------------------------------------------------------ (de)serialization
 
 def _dump(step) -> dict:
     match step:
@@ -89,12 +90,12 @@ def _dump(step) -> dict:
             return {"kind": "command", "cmd": cmd.name,
                     "pumps": list(p) if p is not None else None,
                     "args": a}
-    raise ProcStorageError(f"nieznany typ kroku: {type(step).__name__}")
+    raise ProcStorageError(f"unknown step type: {type(step).__name__}")
 
 
 def _load(item: dict):
     if not isinstance(item, dict) or "kind" not in item:
-        raise ProcStorageError("brak pola 'kind'")
+        raise ProcStorageError("missing 'kind' field")
     kind = item["kind"]
     if kind == "loop_start":
         return LoopStartStep(int(item["count"]))
@@ -105,7 +106,7 @@ def _load(item: dict):
             cmd = ProcCmd[item["cmd"]]
         except KeyError as e:
             raise ProcStorageError(
-                f"nieznana komenda {item['cmd']!r}") from e
+                f"unknown command {item['cmd']!r}") from e
         pumps = item.get("pumps")
         return CommandStep(cmd, tuple(pumps) if pumps is not None
                            else None, dict(item.get("args") or {}))
@@ -114,8 +115,8 @@ def _load(item: dict):
             cond = CondCmd[item["cond"]]
         except KeyError as e:
             raise ProcStorageError(
-                f"nieznany warunek {item['cond']!r}") from e
-        pump = item.get("pump")  # None legalny (warunki MEAS)
+                f"unknown condition {item['cond']!r}") from e
+        pump = item.get("pump")  # None is legal (MEAS conditions)
         if pump is not None:
             pump = int(pump)
         return ConditionStep(
@@ -123,13 +124,14 @@ def _load(item: dict):
             dict(item.get("args") or {}),
             timeout_s=float(item.get("timeout_s", 60.0)),
             on_timeout=item.get("on_timeout", "error"))
-    raise ProcStorageError(f"nieznany rodzaj kroku {kind!r}")
+    raise ProcStorageError(f"unknown step kind {kind!r}")
+
 
 def _with_suffix(path: Path) -> Path:
-    """Dopisz .proc.json, jeśli go (całego) brak — poprawnie dla
-    dwuczłonowych sufiksów: demo.proc.json ma suffix '.json', ale
-    NIE jest plikiem procedury z naszego sufiksem... a 'demo'/'noext'
-    dostają pełny sufiks. Bez podwajania."""
+    """Append .proc.json if the (whole) suffix is missing — correct
+    for two-part suffixes: demo.proc.json has suffix '.json' but it
+    is NOT a procedure file of ours... while 'demo'/'noext' get the
+    full suffix. No doubling."""
     if path.name.endswith(PROC_SUFFIX):
         return path
     return path.with_name(path.name + PROC_SUFFIX)

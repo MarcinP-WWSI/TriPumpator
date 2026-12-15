@@ -1,20 +1,21 @@
-"""Runner procedur Programatora: wykonuje kroki bez własnego wątku
-wyjąwszy start pomiaru IviumSoft (blokuje ~3 s — osobny wątek).
+"""Procedure runner of the Programator: executes steps without its own
+thread, except the IviumSoft measurement start (blocks ~3 s — a
+one-shot thread).
 
-Projekt: runner żyje w GUI-wątku; jego praca to PumpHandle.submit
-(thread-safe) i QTimer. Kroki IviumSoft:
-  MEAS_START   -> ivium.start(path) w wątku jednorazowym (GUI nie marznie)
-  MEAS_RUNNING -> bramka oceniana tyknieniem 0.5 s (ivium nie wypycha
-  MEAS_FINISHED   statusów jak pompy — sami pytamy)
+Design: the runner lives in the GUI thread; its work is PumpHandle
+.submit (thread-safe) and QTimer. IviumSoft steps:
+  MEAS_START   -> ivium.start(path) in a one-shot thread (GUI never
+  MEAS_RUNNING -> freezes); gates evaluated by a 0.5 s tick (Ivium
+  MEAS_FINISHED   does not push statuses like pumps do)
 
-Status kroku (sygnał step_changed) DOTYKANY co 250 ms:
-  WAIT          -> "... — zostało X s"      (odliczanie)
-  bramka pompy   -> "... — timeout: zostało X s"
-  bramka MEAS_*  -> "... — punkty: N | timeout: zostało X s"
+Step status (step_changed signal) is REFRESHED every 250 ms:
+  WAIT          -> "... — X s left"             (countdown)
+  pump gate     -> "... — timeout: X s left"
+  MEAS_* gate   -> "... — points: N | timeout: X s left"
 
-Pętle: wskaźnik + stos liczników. Stany: idle -> running ->
-finished | stopped. Ivium importowany LENIWIE (SIM czytany przy
-imporcie — env musi stać przed pierwszym użyciem w procesie).
+Loops: index + counter stack. States: idle -> running ->
+finished | stopped. Ivium imported LAZILY (SIM is read at import
+time — the env must be set before first use in the process).
 """
 
 from __future__ import annotations
@@ -31,9 +32,9 @@ from core.proc.steps import (
     ProcCmd, describe, validate,
 )
 
-MAX_TOTAL_STEPS = 100_000    # bezpiecznik na niekończące się pętle
-MEAS_TICK_MS = 500           # tyk oceny bramek MEAS
-STATUS_TICK_MS = 250         # tyk odliczania/punktów w statusie kroku
+MAX_TOTAL_STEPS = 100_000    # guard against runaway loops
+MEAS_TICK_MS = 500           # tick for evaluating MEAS gates
+STATUS_TICK_MS = 250         # tick for countdown/points in step status
 
 MEAS_CONDS = (CondCmd.MEAS_RUNNING, CondCmd.MEAS_FINISHED)
 
@@ -52,44 +53,44 @@ _CMD_TO_OP = {
 
 
 def _ivium():
-    """Import ivium_measurement (leniwy — SIM czytany przy imporcie)."""
+    """Import ivium_measurement (lazy — SIM read at import time)."""
     from Automation import ivium_measurement
     return ivium_measurement
 
 
 class ProcedureRunner(QObject):
-    step_changed = pyqtSignal(int, int, str)   # (index, total, opis kroku)
+    step_changed = pyqtSignal(int, int, str)   # (index, total, step text)
     finished = pyqtSignal()
     stopped = pyqtSignal()
     error = pyqtSignal(str)
-    meas_started = pyqtSignal(int, int, str)  # z wątku startu pomiaru
-    meas_failed = pyqtSignal(str)  # z wątku startu pomiaru
+    meas_started = pyqtSignal(int, int, str)  # from the start thread
+    meas_failed = pyqtSignal(str)  # from the start thread
     flow_progress = pyqtSignal(dict)
 
     def __init__(self, handles: dict[int, PumpHandle], parent=None):
         super().__init__(parent)
         self._handles = dict(handles)       # pid -> handle (snapshot)
         self._steps: list = []
-        self._pos = -1                       # indeks bieżącego kroku
-        self._loop_stack: list[list] = []    # [start_idx, pozostalo]
+        self._pos = -1                       # current step index
+        self._loop_stack: list[list] = []    # [start_idx, remaining]
         self._running = False
         # WAIT
-        self._timer: QTimer | None = None          # single-shot: koniec WAIT
+        self._timer: QTimer | None = None          # single-shot: WAIT end
         self._wait_deadline: float | None = None    # monotonic
 
-        self._flow: dict[int, float] = {}  # pid -> mL w procedurze
-        self._flow_offset: dict[int, float] = {}  # pid -> mL przed startem
+        self._flow: dict[int, float] = {}  # pid -> mL in this procedure
+        self._flow_offset: dict[int, float] = {}  # pid -> mL before start
 
-        # bramki
+        # gates
         self._cond: tuple[ConditionStep, float] | None = None
         self._cond_seq0 = 0
-        self._cond_timer: QTimer | None = None     # single-shot: timeout bramki
-        self._tick_timer: QTimer | None = None     # tyk oceny bramek MEAS
+        self._cond_timer: QTimer | None = None     # single-shot: gate timeout
+        self._tick_timer: QTimer | None = None     # tick for MEAS gates
         self.meas_started.connect(self._on_meas_started)
         self.meas_failed.connect(self._on_meas_failed)
-        # status kroku (odliczanie / punkty)
+        # step status (countdown / points)
         self._status_timer: QTimer | None = None
-        # słuchamy statusów WSZYSTKICH pomp (ocena bramek na żywo)
+        # listening to statuses of ALL pumps (live gate evaluation)
         self._relays: list = []
         for pid, h in self._handles.items():
             relay = _CondRelay(pid, self)
@@ -102,13 +103,13 @@ class ProcedureRunner(QObject):
         return self._running
 
     def is_waiting(self) -> bool:
-        """True gdy procedura wstrzymana na WAIT (timer aktywny)."""
+        """True while the procedure is paused on a WAIT (timer active)."""
         return self._timer is not None
 
     def run(self, steps: list) -> bool:
-        """Zwaliduj i wykonaj procedurę. False = odrzucono."""
+        """Validate and execute a procedure. False = rejected."""
         if self._running:
-            self.error.emit("runner już działa")
+            self.error.emit("runner already running")
             return False
         caps = {pid: h.capabilities for pid, h in self._handles.items()}
         errs = validate(steps, caps)
@@ -125,8 +126,8 @@ class ProcedureRunner(QObject):
         return True
 
     def stop(self) -> None:
-        """Przerwij bieg: ucieka WAIT/bramkę/status-ticker, nic nie
-        wysyła do pomp ani do IviumSoft."""
+        """Abort the run: tears down WAIT/gate/status ticker, sends
+        nothing to pumps or IviumSoft."""
         if not self._running:
             return
         self._running = False
@@ -135,18 +136,18 @@ class ProcedureRunner(QObject):
         self._stop_status_ticker()
         self.stopped.emit()
 
-    # ------------------------------------------------------------ silnik
+    # ------------------------------------------------------------ engine
 
     def _advance(self) -> None:
-        """Wykonuj kroki aż do WAIT/bramki/konca."""
+        """Execute steps until a WAIT/gate/end."""
         if not self._running:
             return
         guard = 0
         while self._running:
             guard += 1
             if guard > MAX_TOTAL_STEPS:
-                self._fail(f"przekroczono limit wykonanych kroków "
-                           f"({MAX_TOTAL_STEPS}) — przerywam")
+                self._fail(f"step limit exceeded "
+                           f"({MAX_TOTAL_STEPS}) — aborting")
                 return
             self._pos += 1
             if self._pos >= len(self._steps):
@@ -157,7 +158,7 @@ class ProcedureRunner(QObject):
             step = self._steps[self._pos]
             if isinstance(step, LoopStartStep):
                 # [start_idx, remaining, total, current]; current=1:
-                # pierwsza iteracja wchodzi ZARAZ po LoopStart
+                # the first iteration starts RIGHT AFTER LoopStart
                 self._loop_stack.append(
                     [self._pos, step.count, step.count, 1])
                 self._emit_progress(step)
@@ -165,25 +166,25 @@ class ProcedureRunner(QObject):
             if isinstance(step, LoopEndStep):
                 self._emit_progress(step)
                 if not self._loop_stack:
-                    self._fail("pętla bez początku")  # fail-safe
+                    self._fail("loop without start")  # fail-safe
                     return
                 top = self._loop_stack[-1]
                 top[1] -= 1
                 if top[1] > 0:
-                    top[3] += 1  # wchodzimy w kolejną iterację
-                    self._pos = top[0]  # skok za LoopStart
+                    top[3] += 1  # entering the next iteration
+                    self._pos = top[0]  # jump behind LoopStart
                 else:
                     self._loop_stack.pop()
                 continue
             if isinstance(step, ConditionStep):
                 self._emit_progress(step)
                 self._enter_condition(step)
-                return                          # _advance z timera/statusu
+                return                          # _advance from timer/status
             # CommandStep
             self._emit_progress(step)
             if step.cmd is ProcCmd.WAIT:
                 self._start_wait(float(step.args["seconds"]))
-                return                          # _advance z timera
+                return                          # _advance from timer
             self._dispatch(step)
 
     def _dispatch(self, step: CommandStep) -> None:
@@ -198,7 +199,7 @@ class ProcedureRunner(QObject):
             self._handles[pid].submit(op, **kw)
 
     def _fail(self, msg: str) -> None:
-        """Koniec z błędem (z dowolnego miejsca, także z wątku)."""
+        """End with an error (from anywhere, incl. a thread)."""
         self._running = False
         self._leave_condition()
         self._stop_wait()
@@ -228,15 +229,15 @@ class ProcedureRunner(QObject):
         self._stop_status_ticker()
         self._advance()
 
-    # -------------------------------------------------- pomiar IviumSoft
+    # -------------------------------------------------- IviumSoft measurement
 
     def _start_measurement(self, step: CommandStep) -> None:
-        """MEAS_START: ivium.start() blokuje do ~3 s — wątek jednorazowy.
+        """MEAS_START: ivium.start() blocks for ~3 s — one-shot thread.
 
-        Wątek NIE woła metod runnera wprost (race na polach — patrz
-        meas_started/meas_failed): emituje sygnały, sloty w GUI-wątku
-        robią _fail/step_changed sekwencyjnie z _advance.
-        """
+        The thread NEVER calls runner methods directly (race on fields
+        — see meas_started/meas_failed): it emits signals, slots in
+        the GUI thread do _fail/step_changed sequentially with
+        _advance."""
         path = step.args.get("file_path", "")
 
         def worker():
@@ -244,52 +245,55 @@ class ProcedureRunner(QObject):
                 iv = _ivium()
             except Exception as e:
                 self.meas_failed.emit(
-                    f"brak modułu pomiaru (pyvium/IviumSoft): {e}")
+                    f"measurement module missing (pyvium/IviumSoft): {e}")
                 return
             try:
                 iv.start(path)
                 self.meas_started.emit(
                     self._pos, len(self._steps),
-                    f"{describe(step)} — wystartował")
+                    f"{describe(step)} — started")
             except Exception as e:
-                self.meas_failed.emit(f"pomiar nie wystartował: {e}")
+                self.meas_failed.emit(
+                    f"measurement failed to start: {e}")
 
         threading.Thread(target=worker, daemon=True,
                          name="ivium-start").start()
 
     def _on_meas_started(self, index: int, total: int, text: str) -> None:
-        """Slot w GUI-wątku (sygnał queued z wątku startu)."""
+        """Slot in the GUI thread (signal queued from the start thread)."""
         self.step_changed.emit(index, total, text)
 
     def _on_meas_failed(self, msg: str) -> None:
-        """Slot w GUI-wątku — _fail sekwencyjnie z _advance, zero race."""
+        """Slot in the GUI thread — _fail sequentially with _advance,
+        zero races."""
         self._fail(msg)
 
-    # ------------------------------------------------------- bramki
+    # ------------------------------------------------------- gates
 
     def _enter_condition(self, step: ConditionStep) -> None:
-        """Otwórz bramkę: timeout zawsze; MEAS_* dodatkowo tyk oceny."""
+        """Open a gate: timeout always; MEAS_* additionally a tick."""
 
         self._cond = (step, time.monotonic() + step.timeout_s)
-        # PRÓG: odpowiedzi na komendy dispatchowane w TEJ SAMEJ serii
-        # _advance (CLEAR/SET_TARGET/START przed bramką) są emitowane
-        # przez worker PO zbrojeniu — stary próg (sam licznik) ich nie
-        # łapał (wykryte na procedures3). seq jest rezerwowany przy
-        # zdejmowaniu z kolejki, więc licznik obejmuje op w locie i
-        # próg = licznik + qsize jest DOKŁADNIE "za serią".
+        # THRESHOLD: responses to commands dispatched in THIS SAME
+        # _advance series (CLEAR/SET_TARGET/START before the gate) are
+        # emitted by the worker AFTER arming — the old threshold (the
+        # bare counter) did not catch them (found in procedures3). seq
+        # is reserved when dequeued, so the counter covers the op in
+        # flight and threshold = counter + qsize is EXACTLY "past the
+        # series".
         self._cond_seq0 = 0
         if step.pump is not None:
             h = self._handles.get(step.pump)
             if h is not None and hasattr(h, "status_seq") \
                     and hasattr(h, "pending_status"):
                 self._cond_seq0 = h.status_seq() + h.pending_status()
-        # timeout bramki (ZAWSZE — dla pomp i dla MEAS)
+        # gate timeout (ALWAYS — for pumps and for MEAS)
         self._cond_timer = QTimer(self)
         self._cond_timer.setSingleShot(True)
         self._cond_timer.timeout.connect(self._on_cond_timeout)
         self._cond_timer.start(int(step.timeout_s * 1000))
 
-        # tyk oceny — tylko MEAS (pompy oceniają się na statusach)
+        # evaluation tick — MEAS only (pumps evaluate on statuses)
         if self._tick_timer is not None:
             self._tick_timer.stop()
             self._tick_timer.deleteLater()
@@ -302,7 +306,7 @@ class ProcedureRunner(QObject):
         self._start_status_ticker()
 
     def _leave_condition(self) -> None:
-        """Zamknij bramkę — sprzątnij wszystkie trzy timery."""
+        """Close the gate — clean up all three timers."""
         self._cond = None
         for t in (self._cond_timer, self._tick_timer):
             if t is not None:
@@ -313,7 +317,7 @@ class ProcedureRunner(QObject):
         self._stop_status_ticker()
 
     def _tick(self) -> None:
-        """Tyk oceny bramki MEAS (co 0.5 s)."""
+        """Tick evaluating a MEAS gate (every 0.5 s)."""
         if self._cond is None or not self._running:
             return
         step, _ = self._cond
@@ -326,13 +330,13 @@ class ProcedureRunner(QObject):
             else:
                 return
         except Exception:
-            return          # chwilowy brak łączności — tyknie za 0.5 s
+            return          # temporary comms loss — next tick in 0.5 s
         if met:
             self._leave_condition()
             self._advance()
 
     def _on_pump_status(self, pid: int, st: PumpStatus) -> None:
-        # "Cykl": akumuluj na KAŻDYM statusie (nie tylko dla bramki)
+        # "Cycle": accumulate on EVERY status (not only for gates)
         if self._running:
             self._accumulate_flow(pid, st)
             self.flow_progress.emit(dict(self._flow))
@@ -372,12 +376,12 @@ class ProcedureRunner(QObject):
         if not self._running or step is None:
             return
         if step.on_timeout == "continue":
-            self._advance()  # polityka: jedź dalej
+            self._advance()  # policy: keep going
         else:
-            self._fail(f"warunek '{describe(step)}' niespełniony po "
+            self._fail(f"condition '{describe(step)}' not met after "
                        f"{step.timeout_s:g} s")
 
-    # --------------------------------------------- status kroku (ticker)
+    # --------------------------------------------- step status (ticker)
 
     def _start_status_ticker(self) -> None:
         self._stop_status_ticker()
@@ -392,7 +396,7 @@ class ProcedureRunner(QObject):
             self._status_timer = None
 
     def _on_status_tick(self) -> None:
-        """Odśwież status BIEŻĄCEGO kroku (odliczanie / punkty)."""
+        """Refresh the status of the CURRENT step (countdown/points)."""
         if not self._running or self._status_timer is None:
             return
         if not 0 <= self._pos < len(self._steps):
@@ -406,7 +410,7 @@ class ProcedureRunner(QObject):
         base = f"{self._loop_prefix()}{describe(step)}"
         if isinstance(step, CommandStep) and step.cmd is ProcCmd.WAIT:
             left = self._left_of(self._wait_deadline)
-            return f"{base} — zostało {left:.0f} s"
+            return f"{base} — {left:.0f} s left"
         if isinstance(step, ConditionStep):
             _, deadline = self._cond if self._cond else (None, None)
             left = self._left_of(deadline)
@@ -416,9 +420,10 @@ class ProcedureRunner(QObject):
                     pts = _ivium().get_point_count()
                 except Exception:
                     pass
-                pts_s = f"punkty: {pts}" if pts is not None else "punkty: ?"
-                return f"{base} — {pts_s} | timeout: zostało {left:.0f} s"
-            return f"{base} — timeout: zostało {left:.0f} s"
+                pts_s = f"points: {pts}" if pts is not None \
+                    else "points: ?"
+                return f"{base} — {pts_s} | timeout: {left:.0f} s left"
+            return f"{base} — timeout: {left:.0f} s left"
         return None
 
     @staticmethod
@@ -428,12 +433,13 @@ class ProcedureRunner(QObject):
         return max(0.0, deadline - time.monotonic())
 
     def _accumulate_flow(self, pid: int, st: PumpStatus) -> None:
-        """Cykl [mL]: suma przepływu w procedurze, odporna na CLD.
+        """Cycle [mL]: total flow in the procedure, CLD-proof.
 
-        Baseline z pierwszego statusu (offset); delta dokłada się do
-        _flow. Gdy pompa zeruje licznik (CLD/DIA w procedurze),
-        dispensed spada poniżej offsetu — przenosimy baseline (zera
-        NIE odejmujemy: 'przelała' liczy tylko w górę).
+        Baseline from the first status (offset); the delta adds to
+        _flow. When a pump resets its counter (CLD/DIA in the
+        procedure), dispensed drops below the offset — we move the
+        baseline (zeros are NOT subtracted: 'what was dispensed'
+        only counts upward).
         """
         if st.dispensed is None or pid not in self._flow:
             return
@@ -442,28 +448,30 @@ class ProcedureRunner(QObject):
         if off is None:
             self._flow_offset[pid] = ml  # baseline z 1. statusu
             return
-        if ml < off:  # zerowanie na pompie
-            self._flow_offset[pid] = ml  # nowy baseline
+        if ml < off:  # counter reset on the pump
+            self._flow_offset[pid] = ml  # new baseline
             return
         self._flow[pid] += ml - off
         self._flow_offset[pid] = ml
 
     def _emit_progress(self, step) -> None:
-        """Emit: '[Pętla c/t] <opis>' (prefiks tylko gdy w pętli).
+        """Emit: '[Loop c/t] <description>' (prefix only in a loop).
 
-        Numerację 'Krok i/n' skleja Programator z (index, total)
-        sygnału — runner jej nie wpycha (wzór UX: [Pętla 3/10]
-        Krok 11/20: opis).
+        The 'Step i/n' numbering is assembled by the Programator from
+        the (index, total) of the signal — the runner does not inject
+        it (UX pattern: [Loop 3/10] Step 11/20: description).
         """
         text = f"{self._loop_prefix()}{describe(step)}"
         self.step_changed.emit(self._pos, len(self._steps), text)
 
     def _loop_prefix(self) -> str:
-        """Prefiks bieżącej (wewnętrznej) pętli: '[Pętla c/t] ' albo ''."""
+        """Prefix of the current (innermost) loop: '[Loop c/t] ' or ''.
+        Protocol token between runner and Programator — stays
+        untranslated by design."""
         if not self._loop_stack:
             return ""
         _, _, total, current = self._loop_stack[-1]
-        return f"[Pętla {current}/{total}] "
+        return f"[Loop {current}/{total}] "
 
 
 class _CondRelay(QObject):
