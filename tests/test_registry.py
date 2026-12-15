@@ -16,6 +16,16 @@ def test_names_unique():
     assert len(names) == len(set(names)), "duplicated capabilities.name"
 
 
+def test_display_names_pinned():
+    """Display names are user-facing text (source language EN).
+    Pinned explicitly — an untranslated name slipping through
+    (the demo pump case, found in the i18n sweep) must fail HERE,
+    not pass silently because no test looked."""
+    assert AL1000Driver.capabilities.name == "WPI AL-1000"
+    assert P11EliteDriver.capabilities.name == "Harvard Pump 11 Elite"
+    assert DemoDriver.capabilities.name == "Demo pump (simulator)"
+
+
 def test_structure():
     for key, cls in REGISTRY.items():
         assert issubclass(cls, BasePumpDriver), key

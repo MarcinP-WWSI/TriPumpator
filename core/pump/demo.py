@@ -1,12 +1,14 @@
-"""Pompa demo — generyczny symulator do developmentu bez sprzętu.
+"""Demo pump — a generic simulator for development without
+hardware.
 
-Odtwarza zachowania wspólne dla realnych pomp (na wzór AL-1000 i
-Pump 11 Elite): liczniki I/W osobno, auto-stop po zadanym wolumenie
-(mL/µL) LUB czasie biegu (sekundy), purge maksymalną prędkością,
-zerowanie liczników przy zmianie średnicy, jednorazowe alarmy do
-testów GUI. Force to pasywny procent (round-trip ustawienia).
+Reproduces the behaviors shared by the real pumps (modeled after
+the AL-1000 and the Pump 11 Elite): separate I/W counters,
+auto-stop after a target volume (mL/µL) OR run time (seconds),
+purge at maximum speed, counters zeroed on a diameter change,
+one-shot alarms for GUI tests. Force is a passive percentage (a
+setting round-trip).
 
-Zegar wstrzykiwalny (clock=...) — testy przesuwają czas ręcznie.
+Injectable clock (clock=...) — tests move time manually.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from core.pump.base import (
 
 class DemoDriver(BasePumpDriver):
     capabilities = PumpCapabilities(
-        name="Pompa demo",
+        name="Demo pump (simulator)",
         rate_units=("mL/h", "mL/min", "µL/h", "µL/min"),
         rate_min=0.01,
         rate_max=500.0,
@@ -41,26 +43,28 @@ class DemoDriver(BasePumpDriver):
         self.rate, self.rate_unit = 100.0, "mL/h"
         self.running, self.purging = False, False
         self.direction = "INF"
-        self.target_volume: float | None = None   # wartość w target_unit
+        self.target_volume: float | None = None   # value in target_unit
         self.target_unit = "mL"
-        self.target_time: float | None = None     # sekundy
-        self.force: float | None = None           # procent
+        self.target_time: float | None = None     # seconds
+        self.force: float | None = None           # percent
         self.diameter: float | None = None
-        self.disp: dict[str, float] = {"INF": 0.0, "WDR": 0.0}   # w mL
-        self._run_seconds = 0.0                   # czas biegu (pauza mrozi)
+        self.disp: dict[str, float] = {"INF": 0.0, "WDR": 0.0}   # in mL
+        self._run_seconds = 0.0         # run time (a pause freezes it)
         self._pending_alarm: str | None = None
         self._t = clock()
 
-    # ------------------------------------------------------------- narzędzia
+    # ------------------------------------------------------------- tools
 
     def inject_alarm(self, code: str) -> None:
-        """Podrzuć alarm — pokaże się w następnej odpowiedzi (testy GUI)."""
+        """Drop an alarm in — it shows up in the next response (GUI
+        tests)."""
         self._pending_alarm = code
 
-    # ------------------------------------------------------------ cykl czasu
+    # -------------------------------------------------------- time cycle
 
     def _rate_ml_per_h(self) -> float:
-        """Rate w mL/h (liczniki trzymamy w mL — wspólny mianownik)."""
+        """Rate in mL/h (the counters are kept in mL — the common
+        denominator)."""
         rate = self.capabilities.rate_max if self.purging else self.rate
         u = norm_unit(self.rate_unit)
         if "µL" in u:
@@ -110,7 +114,7 @@ class DemoDriver(BasePumpDriver):
         self._pending_alarm = None
         return st
 
-    # ------------------------------------------------------------- API drivera
+    # ------------------------------------------------------- driver API
 
     def query_version(self) -> str:
         return "DEMO-1.0"
@@ -127,34 +131,34 @@ class DemoDriver(BasePumpDriver):
             case Op.SET_RATE:
                 unit = norm_unit(kw.get("unit", self.rate_unit))
                 if unit not in self.capabilities.rate_units:
-                    raise ValueError(f"nieobsługiwana jednostka: {unit}")
+                    raise ValueError(f"unsupported unit: {unit}")
                 self.rate, self.rate_unit = float(kw["value"]), unit
             case Op.SET_DIRECTION:
                 if kw["direction"] not in self.capabilities.directions:
-                    raise ValueError(f"kierunek: {kw['direction']}")
+                    raise ValueError(f"direction: {kw['direction']}")
                 self.direction = kw["direction"]
             case Op.SET_TARGET_VOLUME:
                 unit = norm_unit(kw.get("unit", self.target_unit))
                 if unit not in self.capabilities.volume_units:
-                    raise ValueError(f"jednostka objętości: {unit}")
+                    raise ValueError(f"volume unit: {unit}")
                 v = float(kw["volume"])
-                self.target_volume = v if v > 0 else None  # 0 = ciągła
+                self.target_volume = v if v > 0 else None  # 0 = continuous
                 self.target_unit = unit
             case Op.SET_TARGET_TIME:
                 secs = float(kw["seconds"])
                 if secs < 0:
-                    raise ValueError(f"czas ujemny: {secs}")
+                    raise ValueError(f"negative time: {secs}")
                 self.target_time = secs if secs > 0 else None
                 self._run_seconds = 0.0
             case Op.SET_FORCE:
                 pct = float(kw["percent"])
                 lo, hi = self.capabilities.force_range
                 if not lo <= pct <= hi:
-                    raise ValueError(f"siła poza zakresem {lo}-{hi}%")
+                    raise ValueError(f"force out of range {lo}-{hi}%")
                 self.force = pct
             case Op.SET_DIAMETER:
                 self.diameter = float(kw["mm"])
-                self.disp = {"INF": 0.0, "WDR": 0.0}   # jak realne pompy
+                self.disp = {"INF": 0.0, "WDR": 0.0}   # like the real pumps
             case Op.CLEAR_DISPENSED:
                 self.disp = {"INF": 0.0, "WDR": 0.0}
                 self._run_seconds = 0.0
@@ -166,4 +170,3 @@ class DemoDriver(BasePumpDriver):
 
     def poll(self) -> PumpStatus | None:
         return self.execute(Op.POLL)
-
