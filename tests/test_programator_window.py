@@ -68,7 +68,7 @@ def test_palette_from_registry(w):
     assert w.palette.count() == len(PROC_COMMANDS) + 1
     labels = {w.palette.item(i).text()
               for i in range(w.palette.count())}
-    assert "Start pumps" in labels and "Condition…" in labels
+    assert "Start pumps" in labels and "IF…" in labels
     assert "pump stopped" not in labels    # conditions not on the palette
     assert w.steps_list.count() == 0
     assert w.run_btn.isEnabled() and not w.stop_btn.isEnabled()

@@ -1,38 +1,36 @@
 {
   "rows": [
     [
-      null,
-      "demo",
+      "COM9",
+      "p11-elite",
       {
         "diameter": 10.0,
         "force": 50.0
       }
     ],
     [
-      null,
-      "demo",
+      "COM7",
+      "wpi-al1000",
       {
-        "diameter": 10.0,
-        "force": 50.0
+        "diameter": 10.0
       }
     ],
     [
-      null,
-      "demo",
+      "COM8",
+      "wpi-al1000",
       {
-        "diameter": 10.0,
-        "force": 50.0
+        "diameter": 10.0
       }
     ]
   ],
   "safety_timer": 10,
   "poll_period": 0.25,
   "al1000_safe_mode": false,
-  "pump1_geometry": "AdnQywADAAAAAAAMAAAAKAAAATAAAAFtAAAADAAAAEYAAAEwAAABbQAAAAAAAAAABgAAAAAMAAAARgAAATAAAAFt",
-  "pump2_geometry": "AdnQywADAAAAAAE0AAAAKAAAAlgAAAFtAAABNAAAAEYAAAJYAAABbQAAAAAAAAAABgAAAAE0AAAARgAAAlgAAAFt",
-  "pump3_geometry": "AdnQywADAAAAAAJdAAAALgAAA4EAAAFzAAACXQAAAEwAAAOBAAABcwAAAAAAAAAABgAAAAJdAAAATAAAA4EAAAFz",
-  "main_geometry": "AdnQywADAAAAAAAhAAACWgAAA1gAAAMhAAAAIQAAAngAAANYAAADIQAAAAAAAAAABgAAAAAhAAACeAAAA1gAAAMh",
-  "programator_geometry": "AdnQywADAAAAAAOCAAAALAAABe8AAAMVAAADggAAAEoAAAXvAAADFQAAAAAAAAAABgAAAAOCAAAASgAABe8AAAMV",
+  "pump1_geometry": "AdnQywADAAAAAAAIAAAADQAAASQAAAFSAAAACAAAACsAAAEkAAABUgAAAAAAAAAABgAAAAAIAAAAKwAAASQAAAFS",
+  "pump2_geometry": "AdnQywADAAAAAAEuAAAAEAAAAkoAAAE/AAABLgAAAC4AAAJKAAABPwAAAAAAAAAABgAAAAEuAAAALgAAAkoAAAE/",
+  "pump3_geometry": "AdnQywADAAAAAAJTAAAAEwAAA28AAAFCAAACUwAAADEAAANvAAABQgAAAAAAAAAABgAAAAJTAAAAMQAAA28AAAFC",
+  "main_geometry": "AdnQywADAAAAAAAUAAACWAAAA0sAAAMfAAAAFAAAAnYAAANLAAADHwAAAAAAAAAABgAAAAAUAAACdgAAA0sAAAMf",
+  "programator_geometry": "AdnQywADAAAAAAOCAAAADgAABe8AAAMfAAADggAAACwAAAXvAAADHwAAAAAAAAAABgAAAAOCAAAALAAABe8AAAMf",
   "pump3_settings_collapsed": true,
   "pump2_settings_collapsed": true,
   "pump1_settings_collapsed": true,

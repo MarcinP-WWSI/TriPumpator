@@ -87,7 +87,7 @@ class _StepDialog(QDialog):
             lay.addWidget(self.count_spin)
         elif isinstance(step, ConditionStep):
             from core.proc.steps import ON_TIMEOUT
-            lay.addWidget(QLabel(self.tr("Condition:")))
+            lay.addWidget(QLabel(self.tr("IF:")))
             self.cond_combo = QComboBox()
             # DATA = CondCmd: identity lookups never go through
             # (translatable) label text.
@@ -312,7 +312,7 @@ class ProgramatorWindow(QMainWindow):
             it = QListWidgetItem(self.tr(spec.label))
             it.setData(Qt.ItemDataRole.UserRole, cmd)
             self.palette.addItem(it)
-        it = QListWidgetItem(self.tr("Condition…"))
+        it = QListWidgetItem(self.tr("IF…"))
         it.setData(Qt.ItemDataRole.UserRole, None)
         self.palette.addItem(it)
         self.palette.itemClicked.connect(self._on_palette)

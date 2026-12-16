@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "kind": "command",
+      "cmd": "SET_DIRECTION",
+      "pumps": null,
+      "args": {
+        "direction": "INF"
+      }
+    },
+    {
+      "kind": "command",
+      "cmd": "SET_RATE",
+      "pumps": null,
+      "args": {
+        "value": 1.0,
+        "unit": "mL/h"
+      }
+    },
+    {
+      "kind": "command",
+      "cmd": "SET_TARGET_VOLUME",
+      "pumps": null,
+      "args": {
+        "volume": 20.0,
+        "unit": "µL"
+      }
+    },
+    {
+      "kind": "command",
+      "cmd": "PURGE",
+      "pumps": null,
+      "args": {}
+    }
+  ]
+}

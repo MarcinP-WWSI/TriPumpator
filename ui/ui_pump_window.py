@@ -231,16 +231,16 @@ class Ui_PumpWindow(object):
 
     def retranslateUi(self, PumpWindow):
         _translate = QtCore.QCoreApplication.translate
-        PumpWindow.setWindowTitle(_translate("PumpWindow", "Form"))
+        PumpWindow.setWindowTitle(_translate("PumpWindow", "Pump"))
         self.link_label.setText(_translate("PumpWindow", "OFFLINE"))
-        self.model_label.setText(_translate("PumpWindow", "Pompa Demo"))
-        self.version_label.setText(_translate("PumpWindow", "Nazwa Pompy"))
+        self.model_label.setText(_translate("PumpWindow", "Pump"))
+        self.version_label.setText(_translate("PumpWindow", "Pump name"))
         self.collapse_btn.setText(_translate("PumpWindow", ">"))
-        self.direction_label.setText(_translate("PumpWindow", "Kierunek:"))
+        self.direction_label.setText(_translate("PumpWindow", "Direction:"))
         self.rate_label.setText(_translate("PumpWindow", "Rate:"))
         self.target_label.setText(_translate("PumpWindow", "Target:"))
-        self.diameter_label.setText(_translate("PumpWindow", "Średnica:"))
-        self.force_label.setText(_translate("PumpWindow", "Siła:"))
+        self.diameter_label.setText(_translate("PumpWindow", "Diameter:"))
+        self.force_label.setText(_translate("PumpWindow", "Force:"))
         self.start_btn.setText(_translate("PumpWindow", "Start"))
         self.stop_btn.setText(_translate("PumpWindow", "Stop"))
         self.purge_btn.setText(_translate("PumpWindow", "Purge"))

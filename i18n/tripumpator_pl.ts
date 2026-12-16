@@ -366,7 +366,7 @@ Mniejsze = żywiej, częstszy ruch na porcie.
         <translation>Komendy:</translation>
     </message>
     <message>
-        <source>Condition…</source>
+        <source>IF…</source>
         <translation>Warunek…</translation>
     </message>
     <message>
