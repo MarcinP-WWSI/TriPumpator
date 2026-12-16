@@ -171,3 +171,26 @@ def test_meas_conditions_valid_without_pump(caps):
                     caps) == []
     assert any("requires a pump" in e for e in validate(
         [ConditionStep(CondCmd.STOPPED, None)], caps))
+
+def test_cam_snap_validation(caps):
+    """CAM_SNAP: directory/basename required, camera >= 0."""
+    ok = [CommandStep(ProcCmd.CAM_SNAP, None,
+                      {"camera": 0, "directory": "d", "basename": "s"})]
+    assert validate(ok, caps) == []
+    assert any("missing 'directory'" in e for e in validate(
+        [CommandStep(ProcCmd.CAM_SNAP, None,
+                     {"camera": 0, "basename": "s"})], caps))
+    assert any("missing 'basename'" in e for e in validate(
+        [CommandStep(ProcCmd.CAM_SNAP, None,
+                     {"camera": 0, "directory": "d"})], caps))
+    assert any("camera index must be" in e for e in validate(
+        [CommandStep(ProcCmd.CAM_SNAP, None,
+                     {"camera": -1, "directory": "d",
+                      "basename": "s"})], caps))
+
+
+def test_cam_snap_describe(caps):
+    s = CommandStep(ProcCmd.CAM_SNAP, None,
+                    {"camera": 1, "directory": "d", "basename": "s"})
+    d = describe(s)
+    assert "Camera snapshot" in d and "d/s" in d and "cam 1" in d

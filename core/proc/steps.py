@@ -43,6 +43,7 @@ class ProcCmd(Enum):
     CLEAR_DISPENSED = auto()
     WAIT = auto()
     MEAS_START = auto()
+    CAM_SNAP = auto()
 
 
 @dataclass(frozen=True)
@@ -83,6 +84,9 @@ PROC_COMMANDS: dict[ProcCmd, CommandSpec] = {
     ProcCmd.MEAS_START: CommandSpec(
         ProcCmd.MEAS_START, "Start measurement (IviumSoft)",
         ("file_path",), None, needs_pumps=False),
+    ProcCmd.CAM_SNAP: CommandSpec(
+        ProcCmd.CAM_SNAP, "Camera snapshot",
+        ("camera", "directory", "basename"), None, needs_pumps=False),
 }
 
 class CondCmd(Enum):
@@ -180,6 +184,9 @@ def describe(step: Step) -> str:
                 body = str(a.get("direction"))
             elif cmd is ProcCmd.MEAS_START:
                 body = str(a.get("file_path", ""))
+            elif cmd is ProcCmd.CAM_SNAP:
+                body = (f"{a.get('directory')}/{a.get('basename')} "
+                        f"(cam {int(a.get('camera', 0))})")
             parts = [spec.label]
             if body:
                 parts[0] += f": {body}"
@@ -269,6 +276,25 @@ def validate(steps: list[Step],
                 if cmd is ProcCmd.MEAS_START:
                     if not step.args.get("file_path"):
                         errors.append(f"{pos}: .imf file path required")
+                    continue
+                if cmd is ProcCmd.CAM_SNAP:
+                    # NOTE: camera=0 is legal — presence checked with
+                    # 'in', emptiness only for the string args
+                    if "directory" not in step.args \
+                            or not step.args["directory"]:
+                        errors.append(
+                            f"{pos}: camera snapshot missing "
+                            f"'directory'")
+                    if "basename" not in step.args \
+                            or not step.args["basename"]:
+                        errors.append(
+                            f"{pos}: camera snapshot missing "
+                            f"'basename'")
+                    cam = step.args.get("camera", 0)
+                    if not isinstance(cam, (int, float)) or cam < 0:
+                        errors.append(
+                            f"{pos}: camera index must be >= 0: "
+                            f"{cam!r}")
                     continue
                 if cmd is ProcCmd.WAIT:
                     secs = step.args.get("seconds")

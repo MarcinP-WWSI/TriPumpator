@@ -313,3 +313,30 @@ def test_collapse_survives_shutdown(fake_handle_cls,
     assert st.d["pump1_settings_collapsed"] is True
     s.shutdown_all()                       # geometries via THE SAME st
     assert st.d["pump1_settings_collapsed"] is True
+
+def test_camera_service_passed_to_programator(
+        fake_handle_cls, fake_settings_cls, qapp):
+    """Session hands its camera_service to the Programator runner
+    (app-scoped; Session neither creates nor stops it). The runner
+    CONTRACT: the service must carry its four signals — hence a
+    QObject stub here, not a bare object() (found: AttributeError
+    'object' has no attribute 'photo_saved')."""
+    from PyQt6.QtCore import QObject, pyqtSignal
+
+    class CamStub(QObject):
+        photo_saved = pyqtSignal(object)
+        capture_failed = pyqtSignal(str)
+        camera_opened = pyqtSignal(int, int, int)
+        error_occurred = pyqtSignal(str)
+
+    cam = CamStub()
+    fakes = [fake_handle_cls(), fake_handle_cls()]
+    n: list = []
+    s = Session(pump_factory=lambda p, k, **kw:
+                n.append(1) or fakes[len(n) - 1],
+                camera_service=cam)
+    s._settings = fake_settings_cls()
+    s.start([(None, DEMO), (None, DEMO)])
+    s.main_panel.open_programator.emit()
+    assert s._programator._runner._camera is cam
+    s.shutdown_all()

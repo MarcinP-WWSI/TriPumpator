@@ -12,6 +12,10 @@ catalog (i18n/tripumpator_<lang>.qm) is loaded when the
 TRIPUMPATOR_LANG overrides the setting (quick testing without
 touching tripumpator.json). Language changes apply at startup —
 set in the selection window.
+
+Camera: one app-scoped CameraService (QThread) started once and
+handed to every Session — CAM_SNAP procedures get it through the
+Programator runner. Stopped in aboutToQuit.
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ import traceback
 from PyQt6.QtCore import QTimer, QTranslator
 from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 
+from Automation.camera_gui import CameraService
 from core.paths import app_dir
 from core.session import Session
 from ui.selector_window import JsonSettings, SelectorWindow
@@ -61,12 +66,17 @@ def main() -> None:
     app.setQuitOnLastWindowClosed(False)
     _install_translator(app)
 
+    # App-scoped camera service: idles (50 ms sleep loop) until a
+    # CAM_SNAP opens a camera; one thread for the whole app life.
+    camera = CameraService()
+    camera.start()
+
     state = {"session": None, "quitting": False}
 
     # ---------------------------------------------------------- session
 
     def start_session(config) -> None:
-        session = Session()
+        session = Session(camera_service=camera)
         try:
             session.start(config)
         except Exception as e:      # e.g. COM port busy/vanished
@@ -104,6 +114,7 @@ def main() -> None:
     def on_about_to_quit() -> None:
         if (s := state["session"]) is not None:
             s.shutdown_all()
+        camera.stop()               # releases the camera too
 
     app.aboutToQuit.connect(on_about_to_quit)
 

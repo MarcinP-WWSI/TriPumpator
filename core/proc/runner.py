@@ -8,6 +8,12 @@ Design: the runner lives in the GUI thread; its work is PumpHandle
   MEAS_RUNNING -> freezes); gates evaluated by a 0.5 s tick (Ivium
   MEAS_FINISHED   does not push statuses like pumps do)
 
+Camera steps (CAM_SNAP) BLOCK the procedure until the snapshot is
+saved: the runner holds _advance until photo_saved / capture_failed
+from the injected CameraService (the MEAS pattern minus the gate —
+no explicit condition step needed). A closed camera is opened first
+(arg 'camera', default 0). Safety timeout: CAM_SNAP_TIMEOUT_S.
+
 Step status (step_changed signal) is REFRESHED every 250 ms:
   WAIT          -> "... — X s left"             (countdown)
   pump gate     -> "... — timeout: X s left"
@@ -22,6 +28,7 @@ from __future__ import annotations
 
 import threading
 import time
+from pathlib import Path
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
@@ -35,6 +42,7 @@ from core.proc.steps import (
 MAX_TOTAL_STEPS = 100_000    # guard against runaway loops
 MEAS_TICK_MS = 500           # tick for evaluating MEAS gates
 STATUS_TICK_MS = 250         # tick for countdown/points in step status
+CAM_SNAP_TIMEOUT_S = 30.0    # safety: photo must land within this
 
 MEAS_CONDS = (CondCmd.MEAS_RUNNING, CondCmd.MEAS_FINISHED)
 
@@ -67,7 +75,8 @@ class ProcedureRunner(QObject):
     meas_failed = pyqtSignal(str)  # from the start thread
     flow_progress = pyqtSignal(dict)
 
-    def __init__(self, handles: dict[int, PumpHandle], parent=None):
+    def __init__(self, handles: dict[int, PumpHandle],
+                 camera_service=None, parent=None):
         super().__init__(parent)
         self._handles = dict(handles)       # pid -> handle (snapshot)
         self._steps: list = []
@@ -97,6 +106,17 @@ class ProcedureRunner(QObject):
             h.status.connect(relay.on_status)
             self._relays.append(relay)
 
+        # camera (CAM_SNAP): None = the step is rejected at Run
+        self._camera = camera_service
+        self._cam_step: CommandStep | None = None
+        self._cam_pending: str | None = None   # "opening" | "capturing"
+        self._cam_timer: QTimer | None = None
+        if self._camera is not None:
+            self._camera.photo_saved.connect(self._on_photo_saved)
+            self._camera.capture_failed.connect(self._on_capture_failed)
+            self._camera.camera_opened.connect(self._on_camera_opened)
+            self._camera.error_occurred.connect(self._on_camera_error)
+
     # ------------------------------------------------------------- API
 
     def is_running(self) -> bool:
@@ -116,6 +136,12 @@ class ProcedureRunner(QObject):
         if errs:
             self.error.emit(";\n".join(errs))
             return False
+        if self._camera is None and any(
+                isinstance(s, CommandStep) and s.cmd is ProcCmd.CAM_SNAP
+                for s in steps):
+            self.error.emit("camera service not available — "
+                            "CAM_SNAP steps require a camera")
+            return False
         self._steps = list(steps)
         self._pos = -1
         self._loop_stack = []
@@ -126,20 +152,21 @@ class ProcedureRunner(QObject):
         return True
 
     def stop(self) -> None:
-        """Abort the run: tears down WAIT/gate/status ticker, sends
-        nothing to pumps or IviumSoft."""
+        """Abort the run: tears down WAIT/gate/camera/status ticker,
+        sends nothing to pumps or IviumSoft."""
         if not self._running:
             return
         self._running = False
         self._leave_condition()
         self._stop_wait()
+        self._clear_camera_step()
         self._stop_status_ticker()
         self.stopped.emit()
 
     # ------------------------------------------------------------ engine
 
     def _advance(self) -> None:
-        """Execute steps until a WAIT/gate/end."""
+        """Execute steps until a WAIT/gate/camera/end."""
         if not self._running:
             return
         guard = 0
@@ -185,6 +212,9 @@ class ProcedureRunner(QObject):
             if step.cmd is ProcCmd.WAIT:
                 self._start_wait(float(step.args["seconds"]))
                 return                          # _advance from timer
+            if step.cmd is ProcCmd.CAM_SNAP:
+                self._start_camera_snap(step)
+                return              # _advance from photo_saved
             self._dispatch(step)
 
     def _dispatch(self, step: CommandStep) -> None:
@@ -203,6 +233,7 @@ class ProcedureRunner(QObject):
         self._running = False
         self._leave_condition()
         self._stop_wait()
+        self._clear_camera_step()
         self._stop_status_ticker()
         self.error.emit(msg)
         self.stopped.emit()
@@ -267,6 +298,75 @@ class ProcedureRunner(QObject):
         """Slot in the GUI thread — _fail sequentially with _advance,
         zero races."""
         self._fail(msg)
+
+    # ------------------------------------------------------- camera (CAM_SNAP)
+
+    def _start_camera_snap(self, step: CommandStep) -> None:
+        """Order a snapshot and HOLD the procedure until the service
+        reports the result. A closed camera is opened first (the
+        'camera' arg, default 0) — the step is self-sufficient."""
+        self._cam_step = step
+        self._arm_camera_timeout()
+        if self._camera.is_camera_open():
+            self._cam_pending = "capturing"
+            self._cam_request()
+        else:
+            self._cam_pending = "opening"
+            self._camera.open_camera(int(step.args.get("camera", 0)))
+
+    def _cam_request(self) -> None:
+        s = self._cam_step
+        self._camera.request_capture(s.args.get("directory", "."),
+                                     s.args.get("basename", "snap"))
+
+    def _on_camera_opened(self, index: int, w: int, h: int) -> None:
+        """Camera became open — if we were waiting for that, shoot."""
+        if self._cam_pending == "opening":
+            self._cam_pending = "capturing"
+            self._cam_request()
+
+    def _on_photo_saved(self, path) -> None:
+        if self._cam_pending == "capturing":
+            step = self._cam_step
+            self._clear_camera_step()
+            self.step_changed.emit(
+                self._pos, len(self._steps),
+                f"{self._loop_prefix()}{describe(step)} "
+                f"— saved {Path(path).name}")
+            self._advance()
+
+    def _on_capture_failed(self, msg: str) -> None:
+        if self._cam_pending is not None:
+            self._fail(f"camera snapshot failed: {msg}")
+
+    def _on_camera_error(self, msg: str) -> None:
+        # error_occurred also fires on an unplugged camera during a
+        # normal run — react ONLY while we wait for OUR open
+        if self._cam_pending == "opening":
+            self._fail(f"camera snapshot failed: {msg}")
+
+    def _arm_camera_timeout(self) -> None:
+        self._disarm_camera_timeout()
+        self._cam_timer = QTimer(self)
+        self._cam_timer.setSingleShot(True)
+        self._cam_timer.timeout.connect(self._on_camera_timeout)
+        self._cam_timer.start(int(CAM_SNAP_TIMEOUT_S * 1000))
+
+    def _disarm_camera_timeout(self) -> None:
+        if self._cam_timer is not None:
+            self._cam_timer.stop()
+            self._cam_timer.deleteLater()
+            self._cam_timer = None
+
+    def _on_camera_timeout(self) -> None:
+        if self._cam_pending is not None:
+            self._fail(f"camera snapshot timed out after "
+                       f"{CAM_SNAP_TIMEOUT_S:g} s")
+
+    def _clear_camera_step(self) -> None:
+        self._cam_step = None
+        self._cam_pending = None
+        self._disarm_camera_timeout()
 
     # ------------------------------------------------------- gates
 
@@ -446,7 +546,7 @@ class ProcedureRunner(QObject):
         ml = to_ml(st.dispensed, st.dispensed_unit)
         off = self._flow_offset.get(pid)
         if off is None:
-            self._flow_offset[pid] = ml  # baseline z 1. statusu
+            self._flow_offset[pid] = ml  # baseline from 1st status
             return
         if ml < off:  # counter reset on the pump
             self._flow_offset[pid] = ml  # new baseline
@@ -475,7 +575,7 @@ class ProcedureRunner(QObject):
 
 
 class _CondRelay(QObject):
-    """Przekaźnik statusu jednej pompy do runnera (GUI-wątek)."""
+    """Status relay of one pump to the runner (GUI thread)."""
 
     def __init__(self, pid: int, runner: "ProcedureRunner"):
         super().__init__()

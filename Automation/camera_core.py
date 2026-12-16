@@ -4,28 +4,54 @@ camera_core.py -- GUI-independent capture core for UVC cameras.
 The INSKAM microscope in "PC camera" mode (and virtually any webcam)
 works with this module. No Qt here: safe to use from any Python app,
 with or without a GUI, on Windows / Linux / macOS.
+
+Test seams (the port_scanner lesson: python -m creates separate
+module copies — monkeypatching globals lands in the wrong one, so
+dependencies are passed as parameters):
+    CameraDevice(..., opener=...)   how to build a cv2 capture
+    list_cameras(..., source=...)  how to probe an index
+Tests on real hardware use the defaults (laptop camera = index 0);
+the SIM fake injects its own opener/source.
 """
 
 from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 import cv2
 import numpy as np
 
 Resolution = Tuple[int, int]
 
-# Tried top-down when resolution=None ("Auto").
+# Tried top-down when resolution=None ("Auto"). Real UVC cameras
+# accept a subset; the first accepted wins. Keep sorted descending
+# (no duplicates, no typos — cleaned up from the original list).
 RESOLUTION_CANDIDATES: List[Resolution] = [
     (5120, 2880),
-    (3840, 2160), (3840,2160),(3072,1728),(2592,1944) ,(2560, 1440),(2304, 1296), (2048, 1536),(1960, 1080), (1920, 1080),
-    (1600, 1200), (1280, 1024) , (1200,1600), (1280, 720), (640, 480),
+    (3840, 2160),
+    (3072, 1728),
+    (2592, 1944),
+    (2560, 1440),
+    (2304, 1296),
+    (2048, 1536),
+    (1920, 1080),
+    (1600, 1200),
+    (1440, 1080),
+    (1280, 1024),
+    (1280, 720),
+    (640, 480),
 ]
 
 WARMUP_FRAMES = 10        # first frames after open are dark (auto-exposure)
 DEFAULT_JPEG_QUALITY = 95
+
+# seam type: index -> an object with the cv2.VideoCapture interface
+# (open/isOpened/read/set/get/release). The real one is cv2-based;
+# tests pass a fake.
+Opener = Callable[[int], "object"]
+
 
 class CameraError(RuntimeError):
     """Raised when a camera cannot be opened, read or written to."""
@@ -45,16 +71,22 @@ def _open_capture(index: int) -> cv2.VideoCapture:
     return cap
 
 
-def list_cameras(max_index: int = 4) -> List[int]:
+def list_cameras(max_index: int = 4,
+                 source: Optional[Opener] = None) -> List[int]:
     """Return indices of cameras that can be opened right now.
+
+    source: test seam — a callable(index) that either returns a
+    capture-like object or raises CameraError. Default: the real
+    cv2 opener.
 
     Note: a camera already open in another handle (e.g. a running
     capture thread) may not show up on some platforms.
     """
+    open_one = source if source is not None else _open_capture
     found: List[int] = []
     for i in range(max_index + 1):
         try:
-            _open_capture(i).release()
+            open_one(i).release()
             found.append(i)
         except CameraError:
             continue
@@ -90,16 +122,22 @@ class CameraDevice:
     Thread affinity: OpenCV wants a capture handle to be created and used
     in the same thread. Construct (or call open()) inside the thread that
     will call read_frame()/capture_to_file().
+
+    opener: test seam — callable(index) returning a capture-like
+    object. Default: the real cv2 opener. The device takes ownership
+    (close() releases it).
     """
 
     def __init__(self, index: int = 0,
                  resolution: Optional[Resolution] = None,
-                 use_mjpg: bool = True):
+                 use_mjpg: bool = True,
+                 opener: Optional[Opener] = None):
         self.index = index
         self.requested_resolution = resolution
         self.use_mjpg = use_mjpg
+        self._opener = opener if opener is not None else _open_capture
         self.resolution: Optional[Resolution] = None   # measured, real
-        self._cap: Optional[cv2.VideoCapture] = None
+        self._cap: Optional[object] = None
         self._last_frame: Optional[np.ndarray] = None
 
     # context-manager sugar for headless one-shots
@@ -121,7 +159,7 @@ class CameraDevice:
     def open(self) -> None:
         if self.is_open:
             return
-        self._cap = _open_capture(self.index)
+        self._cap = self._opener(self.index)
         try:
             if self.use_mjpg:
                 # Many UVC cameras only reach high resolutions with MJPG.
@@ -180,7 +218,7 @@ class CameraDevice:
             raise CameraError("No frame available yet (warm-up?).")
         path = next_free_path(directory, basename, ".jpg", start, step)
         ok = cv2.imwrite(str(path), self._last_frame,
-                         [cv2.IMWRITE_JPEG_QUALITY, int(quality)])
+                        [cv2.IMWRITE_JPEG_QUALITY, int(quality)])
         if not ok:
             raise CameraError(f"Failed to write {path}")
         return path
@@ -188,8 +226,9 @@ class CameraDevice:
 
 def snap(index: int = 0, directory=".", basename: str = "snap",
          start: int = 1, step: int = 1,
-         resolution: Optional[Resolution] = None) -> Path:
+         resolution: Optional[Resolution] = None,
+         opener: Optional[Opener] = None) -> Path:
     """One-shot helper: open camera, grab a frame, save, close."""
-    with CameraDevice(index, resolution) as cam:
+    with CameraDevice(index, resolution, opener=opener) as cam:
         return cam.capture_to_file(directory, basename,
                                    start=start, step=step)

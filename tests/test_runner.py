@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 
 import pytest
-from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtCore import pyqtSignal, QObject
 
 from core.pump.base import Op, PumpStatus
 from core.pump.demo import DemoDriver
@@ -459,3 +459,116 @@ def test_flow_accumulates_despite_clear(handles, wait_for):
         flow_snap[-3:] if len(flow_snap) >= 3 else flow_snap
     # stop via the gate (not an error)
     assert wait_for(lambda: fin == [True])
+
+class FakeCamService(QObject):
+    """A CameraService stand-in: the signal API without a thread.
+    Scriptable failures; calls recorded. Direct emits — the runner
+    slots run in the same (GUI) thread, like the real queued
+    delivery ends up."""
+
+    photo_saved = pyqtSignal(object)
+    capture_failed = pyqtSignal(str)
+    camera_opened = pyqtSignal(int, int, int)
+    error_occurred = pyqtSignal(str)
+
+    def __init__(self, *, is_open=False, fail_open=False,
+                 fail_capture=False):
+        super().__init__()
+        self.is_open = is_open
+        self.fail_open = fail_open
+        self.fail_capture = fail_capture
+        self.calls: list = []
+
+    def is_camera_open(self):
+        return self.is_open
+
+    def open_camera(self, index, resolution=None):
+        self.calls.append(("open", index))
+        if self.fail_open:
+            self.error_occurred.emit(
+                f"Cannot open camera index {index}.")
+            return
+        self.is_open = True
+        self.camera_opened.emit(index, 640, 480)
+
+    def request_capture(self, directory, basename, start=1, step=1,
+                        quality=95):
+        self.calls.append(("capture", directory, basename))
+        if self.fail_capture:
+            self.capture_failed.emit(
+                "No frame available yet (warm-up?).")
+        else:
+            self.photo_saved.emit(f"{directory}/{basename}.jpg")
+
+
+_CAM_ARGS = {"camera": 0, "directory": "d", "basename": "shot"}
+
+
+def _cam_runner(cam, wait_for):
+    h = FakeHandle(DemoDriver.capabilities)
+    r = ProcedureRunner({1: h}, camera_service=cam)
+    fin, errs, stopped = [], [], []
+    r.finished.connect(lambda: fin.append(True))
+    r.error.connect(errs.append)
+    r.stopped.connect(lambda: stopped.append(True))
+    return r, h, fin, errs, stopped
+
+
+def test_cam_snap_saved(wait_for):
+    """CAM_SNAP on an open camera: photo_saved releases the step;
+    the procedure continues (STOP lands AFTER the snapshot)."""
+    cam = FakeCamService(is_open=True)
+    r, h, fin, errs, stopped = _cam_runner(cam, wait_for)
+    assert r.run([CommandStep(ProcCmd.CAM_SNAP, None, dict(_CAM_ARGS)),
+                  CommandStep(ProcCmd.STOP, (1,))])
+    assert wait_for(lambda: fin == [True])
+    assert ("capture", "d", "shot") in cam.calls
+    assert h.ops[-1] == (Op.STOP, {})          # advanced past CAM_SNAP
+    assert errs == []
+
+
+def test_cam_snap_opens_camera_first(wait_for):
+    """A closed camera: CAM_SNAP opens it (arg camera=0), waits for
+    camera_opened, THEN captures."""
+    cam = FakeCamService(is_open=False)
+    r, h, fin, errs, stopped = _cam_runner(cam, wait_for)
+    assert r.run([CommandStep(ProcCmd.CAM_SNAP, None, dict(_CAM_ARGS)),
+                  CommandStep(ProcCmd.STOP, (1,))])
+    assert wait_for(lambda: fin == [True])
+    assert ("open", 0) in cam.calls
+    assert ("capture", "d", "shot") in cam.calls
+    # open BEFORE capture
+    assert cam.calls.index(("open", 0)) < \
+        cam.calls.index(("capture", "d", "shot"))
+
+
+def test_cam_snap_capture_fails(wait_for):
+    cam = FakeCamService(is_open=True, fail_capture=True)
+    r, h, fin, errs, stopped = _cam_runner(cam, wait_for)
+    assert r.run([CommandStep(ProcCmd.CAM_SNAP, None, dict(_CAM_ARGS))])
+    assert wait_for(lambda: stopped == [True])
+    assert any("snapshot failed" in e for e in errs)
+    assert fin == []                    # the gate-back held finish
+
+
+def test_cam_snap_open_fails(wait_for):
+    cam = FakeCamService(is_open=False, fail_open=True)
+    r, h, fin, errs, stopped = _cam_runner(cam, wait_for)
+    assert r.run([CommandStep(ProcCmd.CAM_SNAP, None, dict(_CAM_ARGS))])
+    assert wait_for(lambda: stopped == [True])
+    assert any("snapshot failed" in e for e in errs)
+    assert fin == []
+
+
+def test_cam_snap_without_service_rejected(wait_for):
+    """No camera service (tests, old callers) -> the run is
+    REJECTED at validation, nothing hangs."""
+    r = ProcedureRunner({1: FakeHandle(DemoDriver.capabilities)})
+    errs: list = []
+    r.error.connect(errs.append)
+    r.finished.connect(lambda: None)
+    r.stopped.connect(lambda: None)
+    assert not r.run([CommandStep(ProcCmd.CAM_SNAP, None,
+                                  dict(_CAM_ARGS))])
+    assert any("camera" in e for e in errs)
+    assert not r.is_running()

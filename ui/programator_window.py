@@ -8,6 +8,10 @@ Runner: ProcedureRunner (GUI thread, WAIT on QTimer). The window
 shows step-by-step progress; closing the window while running ->
 stop.
 
+camera_service: the CameraService handed in by Session (None =
+CAM_SNAP procedures are rejected at Run — the runner says so, no
+hang). The service is app-scoped; the window never owns/stops it.
+
 Localization: user-facing strings are wound in tr() (English is
 the source language; Polish comes from a .qm catalog). Lookups of
 commands/conditions go through item DATA, never through translated
@@ -24,7 +28,7 @@ from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
     QDialogButtonBox, QDoubleSpinBox, QFileDialog, QGridLayout,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QMainWindow, QPushButton, QVBoxLayout, QWidget,
+    QMainWindow, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from core.pump.base import PumpCapabilities
@@ -61,6 +65,18 @@ def _pick_imf(edit: QLineEdit) -> None:
             "IviumSoft measurements (*.imf);;All files (*)"))
     if path:
         edit.setText(path)
+
+
+def _pick_dir(edit: QLineEdit) -> None:
+    # CAM_SNAP output directory picker (module-level for the same
+    # reason as _pick_imf).
+    d = QFileDialog.getExistingDirectory(
+        edit,
+        QApplication.translate(
+            "ProgramatorWindow", "Output directory"),
+        edit.text().strip() or str(PROC_DIR))
+    if d:
+        edit.setText(d)
 
 
 class _StepDialog(QDialog):
@@ -166,6 +182,40 @@ class _StepDialog(QDialog):
                     grid.addWidget(wrap, row, 1)
                     row += 1
                     continue
+                if name == "camera":
+                    grid.addWidget(QLabel(self.tr("Camera:")), row, 0)
+                    w = QSpinBox()
+                    w.setRange(0, 9)
+                    w.setValue(int(step.args.get(name, 0)))
+                    self._fields[name] = w
+                    grid.addWidget(w, row, 1)
+                    row += 1
+                    continue
+                if name == "directory":
+                    grid.addWidget(QLabel(self.tr("Directory:")), row, 0)
+                    w = QLineEdit(str(step.args.get(name, "")))
+                    browse = QPushButton("…")
+                    browse.setFixedWidth(34)
+                    browse.clicked.connect(
+                        lambda _, le=w: _pick_dir(le))
+                    box = QHBoxLayout()
+                    box.addWidget(w)
+                    box.addWidget(browse)
+                    wrap = QWidget()
+                    wrap.setLayout(box)
+                    self._fields[name] = w
+                    w._browse_btn = browse  # keep the reference
+                    grid.addWidget(wrap, row, 1)
+                    row += 1
+                    continue
+                if name == "basename":
+                    grid.addWidget(QLabel(self.tr("File name base:")),
+                                   row, 0)
+                    w = QLineEdit(str(step.args.get(name, "")))
+                    self._fields[name] = w
+                    grid.addWidget(w, row, 1)
+                    row += 1
+                    continue
                 grid.addWidget(QLabel(f"{name}:"), row, 0)
                 if name in ("unit",) and step.cmd is ProcCmd.SET_RATE:
                     ref_caps = caps[pids[0]] if pids else None
@@ -259,6 +309,8 @@ class _StepDialog(QDialog):
                 args[name] = w.currentText()
             elif isinstance(w, QLineEdit):
                 args[name] = w.text().strip()
+            elif isinstance(w, QSpinBox):
+                args[name] = int(w.value())   # camera index: int
             else:
                 args[name] = w.value()
         if getattr(self, "_all_box", None) is not None:
@@ -275,12 +327,14 @@ class _StepDialog(QDialog):
 class ProgramatorWindow(QMainWindow):
     closed = pyqtSignal()
 
-    def __init__(self, handles: dict[int, PumpHandle], parent=None):
+    def __init__(self, handles: dict[int, PumpHandle],
+                 camera_service=None, parent=None):
         super().__init__(parent)
         self.setWindowFlag(Qt.WindowType.Tool, True)
         self.setWindowTitle(self.tr("TriPumpator — Programator"))
         self._handles = dict(handles)
-        self._runner = ProcedureRunner(self._handles)
+        self._runner = ProcedureRunner(self._handles,
+                                       camera_service=camera_service)
         self._steps: list = []
 
         self._runner.step_changed.connect(self._on_step)
@@ -385,7 +439,7 @@ class ProgramatorWindow(QMainWindow):
         pos = self._sel() + 1 if self._sel() >= 0 else len(self._steps)
         caps_map = {p: h.capabilities for p, h in self._handles.items()}
         pids = list(self._handles)
-        if cmd is None:            # the "Condition…" palette entry
+        if cmd is None:            # the "IF…" palette entry
             step = ConditionStep(CondCmd.STOPPED,
                                  pids[0] if pids else 1)
         else:

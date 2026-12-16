@@ -59,9 +59,13 @@ class Session(QObject):
     session_ended = pyqtSignal()
     safety_alert = pyqtSignal(str)     # SAFETY message to the GUI/panel
 
-    def __init__(self, pump_factory: Callable = make_pump, parent=None):
+    def __init__(self, pump_factory: Callable = make_pump,
+                 camera_service=None, parent=None):
         super().__init__(parent)
         self._factory = pump_factory
+        self._camera_service = camera_service  # app-scoped (main.py);
+        # handed to the Programator runner (CAM_SNAP). None = camera
+        # procedures rejected at Run. Session never stops it.
         self._pumps: dict[int, PumpHandle] = {}
         self._relays: dict[int, _PumpRelay] = {}
         self._windows: dict[int, PumpWindow] = {}
@@ -252,7 +256,8 @@ class Session(QObject):
         """
         geo = self._stored_geometry("programator")
         if self._programator is None:
-            prog = ProgramatorWindow(self._pumps)
+            prog = ProgramatorWindow(
+                self._pumps, camera_service=self._camera_service)
             prog._runner.finished.connect(self.stop_all)
             prog._runner.stopped.connect(self.stop_all)
             self._programator = prog

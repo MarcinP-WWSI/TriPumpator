@@ -299,3 +299,45 @@ def test_tool_flag(qapp, handles):
     WITHOUT StaysOnTopHint: the z-order stage decision)."""
     w2 = ProgramatorWindow(handles)
     assert bool(w2.windowFlags() & Qt.WindowType.Tool)
+
+def test_cam_snap_dialog_fields(handles):
+    """CAM_SNAP dialog: camera spin (int), directory/basename
+    edits; result_step round-trips the args."""
+    caps_map = {p: h.capabilities for p, h in handles.items()}
+    pids = list(handles)
+
+    d = _StepDialog(
+        CommandStep(ProcCmd.CAM_SNAP, None,
+                    {"camera": 1, "directory": "d", "basename": "s"}),
+        pids, caps_map)
+    st = d.result_step()
+    assert st.args == {"camera": 1, "directory": "d", "basename": "s"}
+    assert d._all_box is None              # needs_pumps=False
+
+    # defaults for a fresh step: camera 0, empty strings (validation
+    # at Run will demand directory/basename — by design)
+    d2 = _StepDialog(CommandStep(ProcCmd.CAM_SNAP, None), pids, caps_map)
+    st2 = d2.result_step()
+    assert st2.args["camera"] == 0
+    assert st2.args["directory"] == "" and st2.args["basename"] == ""
+
+
+def test_programator_gets_camera_service(qapp, handles):
+    """The service lands in the runner (CAM_SNAP runnable); None
+    by default (rejected at Run — tested in test_runner). The
+    runner CONTRACT: the service carries its four signals — a bare
+    class crashes the constructor (found: AttributeError on
+    'photo_saved')."""
+    from PyQt6.QtCore import QObject, pyqtSignal
+
+    class CamStub(QObject):
+        photo_saved = pyqtSignal(object)
+        capture_failed = pyqtSignal(str)
+        camera_opened = pyqtSignal(int, int, int)
+        error_occurred = pyqtSignal(str)
+
+    cam = CamStub()
+    w = ProgramatorWindow(handles, camera_service=cam)
+    assert w._runner._camera is cam
+    w2 = ProgramatorWindow(handles)
+    assert w2._runner._camera is None
