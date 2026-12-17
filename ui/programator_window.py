@@ -12,6 +12,14 @@ camera_service: the CameraService handed in by Session (None =
 CAM_SNAP procedures are rejected at Run — the runner says so, no
 hang). The service is app-scoped; the window never owns/stops it.
 
+Camera preview (product decision): a CameraPreviewWindow (pure
+preview, X closes the camera but never the shared service) opens
+  - while EDITING a CAM_SNAP step (live-follows the camera spin),
+  - at Run, when the procedure contains a camera step (opened to
+    that step's camera; the FIRST camera step wins),
+and closes with the window (parented) — hence with the session.
+The procedure itself never touches the preview.
+
 Localization: user-facing strings are wound in tr() (English is
 the source language; Polish comes from a .qm catalog). Lookups of
 commands/conditions go through item DATA, never through translated
@@ -81,15 +89,22 @@ def _pick_dir(edit: QLineEdit) -> None:
 
 class _StepDialog(QDialog):
     """Editing a single CommandStep (or a loop). OK = validation
-    against caps."""
+    against caps.
+
+    camera_view: the Programator's CameraPreviewWindow — when the
+    edited step is CAM_SNAP, the dialog live-follows the camera
+    spin (valueChanged -> show_camera), so the user aims the shot
+    while typing the path. None = no preview (tests)."""
 
     def __init__(self, step, pids: list[int],
-                 caps: dict[int, PumpCapabilities], parent=None):
+                 caps: dict[int, PumpCapabilities], parent=None,
+                 camera_view=None):
         super().__init__(parent)
         self.setWindowTitle(self.tr("Step"))
         self._step = step
         self._pids = pids
         self._caps = caps
+        self._camera_view = camera_view
         self.count_spin = None
         self.extra_box = None
         self._fields: dict[str, QWidget] = {}
@@ -246,6 +261,12 @@ class _StepDialog(QDialog):
                 grid.addWidget(w, row, 1)
                 row += 1
 
+            # CAM_SNAP editing: the camera spin drives the preview
+            # live (aim the shot while typing the path)
+            if step.cmd is ProcCmd.CAM_SNAP and self._camera_view:
+                self._fields["camera"].valueChanged.connect(
+                    lambda i, cv=self._camera_view: cv.show_camera(i))
+
             # pumps: checkboxes + "all"
             if PROC_COMMANDS[step.cmd].needs_pumps:
                 lay.addWidget(QLabel(self.tr("Pumps:")))
@@ -269,6 +290,15 @@ class _StepDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         lay.addWidget(buttons)
+
+        # CAM_SNAP editing: show the preview up front (the current
+        # spin value) — the user sees the camera before touching
+        # anything
+        if isinstance(step, CommandStep) \
+                and step.cmd is ProcCmd.CAM_SNAP \
+                and self._camera_view:
+            self._camera_view.show_camera(
+                self._fields["camera"].value())
 
     def _on_cond_changed(self, index: int) -> None:
         """Show/hide argument fields per condition (DISPENSED_GE
@@ -333,6 +363,8 @@ class ProgramatorWindow(QMainWindow):
         self.setWindowFlag(Qt.WindowType.Tool, True)
         self.setWindowTitle(self.tr("TriPumpator — Programator"))
         self._handles = dict(handles)
+        self._camera = camera_service
+        self._camera_view = None      # lazy CameraPreviewWindow
         self._runner = ProcedureRunner(self._handles,
                                        camera_service=camera_service)
         self._steps: list = []
@@ -420,6 +452,27 @@ class ProgramatorWindow(QMainWindow):
 
         self.setCentralWidget(central)
 
+    # ------------------------------------------------------------ camera
+
+    def _ensure_camera_view(self):
+        """The preview window, created lazily from the shared
+        service. Parented to self: closes with the Programator
+        (hence with the session). X on the preview closes only the
+        camera (see CameraPreviewWindow)."""
+        if self._camera_view is None and self._camera is not None:
+            from Automation.camera_gui import CameraPreviewWindow
+            self._camera_view = CameraPreviewWindow(self._camera,
+                                                    parent=self)
+        return self._camera_view
+
+    def _first_camera_step(self):
+        """The FIRST CAM_SNAP of the procedure (Run opens the
+        preview at that step's camera); None when no camera steps."""
+        for s in self._steps:
+            if isinstance(s, CommandStep) and s.cmd is ProcCmd.CAM_SNAP:
+                return s
+        return None
+
     # ------------------------------------------------------------ list
 
     def _refresh_list(self, select: int | None = None) -> None:
@@ -444,7 +497,12 @@ class ProgramatorWindow(QMainWindow):
                                  pids[0] if pids else 1)
         else:
             step = CommandStep(cmd)
-        dlg = _StepDialog(step, pids, caps_map, self)
+        # a camera step being ADDED: preview on, following the spin
+        view = None
+        if isinstance(step, CommandStep) and step.cmd is ProcCmd.CAM_SNAP:
+            view = self._ensure_camera_view()
+        dlg = _StepDialog(step, pids, caps_map, self,
+                          camera_view=view)
         if dlg.exec():
             self._steps.insert(pos, dlg.result_step())
             self._refresh_list(pos)
@@ -466,9 +524,13 @@ class ProgramatorWindow(QMainWindow):
         step = self._steps[idx]
         if isinstance(step, LoopEndStep):
             return
+        # a camera step being EDITED: preview on, following the spin
+        view = None
+        if isinstance(step, CommandStep) and step.cmd is ProcCmd.CAM_SNAP:
+            view = self._ensure_camera_view()
         dlg = _StepDialog(step, list(self._handles),
                           {p: h.capabilities for p, h in self._handles.items()},
-                          self)
+                          self, camera_view=view)
         if dlg.exec():
             self._steps[idx] = dlg.result_step()
             self._refresh_list(idx)
@@ -504,6 +566,12 @@ class ProgramatorWindow(QMainWindow):
                     self.error_label.text()
                     + self.tr("; …(+{})").format(len(errs) - 3))
             return
+        # the procedure contains a camera step -> open the preview
+        # at the FIRST camera step's camera (product decision: the
+        # preview follows the procedure, not the other way round)
+        if (cam_step := self._first_camera_step()) is not None:
+            if (view := self._ensure_camera_view()) is not None:
+                view.show_camera(int(cam_step.args.get("camera", 0)))
         self._runner.run(self._steps)
         running = self._runner.is_running()
         self.run_btn.setEnabled(not running)

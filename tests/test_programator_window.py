@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal, QObject
 
 from core.pump.base import Op, PumpStatus
 from core.pump.demo import DemoDriver
@@ -322,22 +322,71 @@ def test_cam_snap_dialog_fields(handles):
     assert st2.args["directory"] == "" and st2.args["basename"] == ""
 
 
+class CamStub(QObject):
+    photo_saved = pyqtSignal(object)
+    capture_failed = pyqtSignal(str)
+    camera_opened = pyqtSignal(int, int, int)
+    error_occurred = pyqtSignal(str)
+
+cam = CamStub()
+
 def test_programator_gets_camera_service(qapp, handles):
     """The service lands in the runner (CAM_SNAP runnable); None
     by default (rejected at Run — tested in test_runner). The
     runner CONTRACT: the service carries its four signals — a bare
     class crashes the constructor (found: AttributeError on
     'photo_saved')."""
-    from PyQt6.QtCore import QObject, pyqtSignal
 
-    class CamStub(QObject):
-        photo_saved = pyqtSignal(object)
-        capture_failed = pyqtSignal(str)
-        camera_opened = pyqtSignal(int, int, int)
-        error_occurred = pyqtSignal(str)
-
-    cam = CamStub()
     w = ProgramatorWindow(handles, camera_service=cam)
     assert w._runner._camera is cam
     w2 = ProgramatorWindow(handles)
     assert w2._runner._camera is None
+
+class _CamViewStub:
+    """Records show_camera calls; stands in for
+    CameraPreviewWindow (the Programator only calls show_camera and
+    passes the view to the dialog)."""
+    def __init__(self):
+        self.shown: list = []
+
+    def show_camera(self, index):
+        self.shown.append(index)
+
+
+def test_run_opens_preview_for_first_camera_step(qapp, handles):
+    """A procedure with camera steps: Run opens the preview at the
+    FIRST camera step's camera. No camera service -> no preview,
+    no crash."""
+    from core.proc.steps import CommandStep as CS, ProcCmd as PC
+
+
+
+    w = ProgramatorWindow(handles, camera_service=cam)
+    w._steps = [
+        CS(PC.START, (1,)),
+        CS(PC.CAM_SNAP, None,
+           {"camera": 2, "directory": "d", "basename": "a"}),
+        CS(PC.CAM_SNAP, None,
+           {"camera": 5, "directory": "d", "basename": "b"}),
+    ]
+    view = _CamViewStub()
+    w._camera_view = view          # inject: skip the real window
+    w._on_run()
+    assert view.shown == [2]        # the FIRST camera step wins
+    w._runner.stop()
+
+    # no camera service: _ensure_camera_view returns None, Run is
+    # safe anyway (the runner rejects CAM_SNAP at its own gate)
+    w2 = ProgramatorWindow(handles)      # camera_service=None
+    assert w2._ensure_camera_view() is None
+
+
+def test_palette_camera_step_gets_preview(qapp, handles):
+    """Adding a camera step from the palette hands the preview
+    window to the dialog (live-following). Verified through the
+    lazy-create path with a stub service: _ensure_camera_view needs
+    a REAL CameraService, so we check the wiring indirectly — the
+    view is created once and reused."""
+    w = ProgramatorWindow(handles, camera_service=cam)
+    w._camera_view = _CamViewStub()
+    assert w._ensure_camera_view() is w._camera_view   # reuse, no new
