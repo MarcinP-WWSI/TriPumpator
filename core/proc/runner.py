@@ -9,10 +9,12 @@ Design: the runner lives in the GUI thread; its work is PumpHandle
   MEAS_FINISHED   does not push statuses like pumps do)
 
 Camera steps (CAM_SNAP) BLOCK the procedure until the snapshot is
-saved: the runner holds _advance until photo_saved / capture_failed
-from the injected CameraService (the MEAS pattern minus the gate —
-no explicit condition step needed). A closed camera is opened first
-(arg 'camera', default 0). Safety timeout: CAM_SNAP_TIMEOUT_S.
+saved. MULTI-CAMERA contract: the runner holds a camera PROVIDER —
+callable(index) -> a service bound to that index (the CameraManager
+'one camera = one thread' pattern). Each service's signals are
+hooked lazily on first use; a camera opened once STAYS open — no
+reopen ping-pong (the two-camera slowness found on hardware).
+A closed camera is opened first; safety timeout CAM_SNAP_TIMEOUT_S.
 
 Step status (step_changed signal) is REFRESHED every 250 ms:
   WAIT          -> "... — X s left"             (countdown)
@@ -76,7 +78,7 @@ class ProcedureRunner(QObject):
     flow_progress = pyqtSignal(dict)
 
     def __init__(self, handles: dict[int, PumpHandle],
-                 camera_service=None, parent=None):
+                 camera_provider=None, parent=None):
         super().__init__(parent)
         self._handles = dict(handles)       # pid -> handle (snapshot)
         self._steps: list = []
@@ -106,16 +108,14 @@ class ProcedureRunner(QObject):
             h.status.connect(relay.on_status)
             self._relays.append(relay)
 
-        # camera (CAM_SNAP): None = the step is rejected at Run
-        self._camera = camera_service
+        # camera (CAM_SNAP): PROVIDER callable(index) -> a service of
+        # that camera. None = camera steps rejected at Run. Services'
+        # signals are hooked lazily on first use (per camera).
+        self._camera_provider = camera_provider
+        self._cam_services: list = []     # services with signals hooked
         self._cam_step: CommandStep | None = None
         self._cam_pending: str | None = None   # "opening" | "capturing"
         self._cam_timer: QTimer | None = None
-        if self._camera is not None:
-            self._camera.photo_saved.connect(self._on_photo_saved)
-            self._camera.capture_failed.connect(self._on_capture_failed)
-            self._camera.camera_opened.connect(self._on_camera_opened)
-            self._camera.error_occurred.connect(self._on_camera_error)
 
     # ------------------------------------------------------------- API
 
@@ -136,7 +136,7 @@ class ProcedureRunner(QObject):
         if errs:
             self.error.emit(";\n".join(errs))
             return False
-        if self._camera is None and any(
+        if self._camera_provider is None and any(
                 isinstance(s, CommandStep) and s.cmd is ProcCmd.CAM_SNAP
                 for s in steps):
             self.error.emit("camera service not available — "
@@ -301,30 +301,46 @@ class ProcedureRunner(QObject):
 
     # ------------------------------------------------------- camera (CAM_SNAP)
 
+    def _cam_service_for(self, want: int):
+        """The service of camera `want` from the PROVIDER, with its
+        signals hooked on first use (per camera — a service created
+        by another step earlier in the same procedure is reused)."""
+        svc = self._camera_provider(want)
+        if svc not in self._cam_services:
+            svc.photo_saved.connect(self._on_photo_saved)
+            svc.capture_failed.connect(self._on_capture_failed)
+            svc.camera_opened.connect(self._on_camera_opened)
+            svc.error_occurred.connect(self._on_camera_error)
+            self._cam_services.append(svc)
+        return svc
+
     def _start_camera_snap(self, step: CommandStep) -> None:
         """Order a snapshot and HOLD the procedure until the service
-        reports the result. A closed camera — or one open on a
-        DIFFERENT index than the step asks for (the preview window
-        may be showing another camera) — is (re)opened first (the
-        'camera' arg, default 0); the step is self-sufficient."""
+        reports the result. The provider hands out the service BOUND
+        to the step's camera ('camera' arg, default 0) — a camera
+        opened once stays open in its own service, so consecutive
+        steps on different cameras do NOT reopen anything (the
+        two-camera ping-pong found on hardware)."""
         self._cam_step = step
         self._arm_camera_timeout()
         want = int(step.args.get("camera", 0))
-        if (self._camera.is_camera_open()
-                and self._camera.current_index() == want):
+        svc = self._cam_service_for(want)
+        if svc.is_camera_open() and svc.current_index() == want:
             self._cam_pending = "capturing"
             self._cam_request()
         else:
             self._cam_pending = "opening"
-            self._camera.open_camera(want)
+            svc.open_camera(want)
 
     def _cam_request(self) -> None:
         s = self._cam_step
-        self._camera.request_capture(s.args.get("directory", "."),
-                                     s.args.get("basename", "snap"))
+        svc = self._cam_service_for(int(s.args.get("camera", 0)))
+        svc.request_capture(s.args.get("directory", "."),
+                            s.args.get("basename", "snap"))
 
     def _on_camera_opened(self, index: int, w: int, h: int) -> None:
-        """Camera became open — if we were waiting for that, shoot."""
+        """A camera became open — if we were waiting for that, shoot.
+        (index/w/h from ANY hooked service; _cam_pending gates.)"""
         if self._cam_pending == "opening":
             self._cam_pending = "capturing"
             self._cam_request()

@@ -514,7 +514,7 @@ _CAM_ARGS = {"camera": 0, "directory": "d", "basename": "shot"}
 
 def _cam_runner(cam, wait_for):
     h = FakeHandle(DemoDriver.capabilities)
-    r = ProcedureRunner({1: h}, camera_service=cam)
+    r = ProcedureRunner({1: h}, camera_provider=lambda i: cam)
     fin, errs, stopped = [], [], []
     r.finished.connect(lambda: fin.append(True))
     r.error.connect(errs.append)
@@ -593,3 +593,29 @@ def test_cam_snap_switches_from_other_camera(wait_for):
     assert ("open", 0) in cam.calls             # switch to the step's
     assert ("capture", "d", "shot") in cam.calls
     assert cam.current == 0
+
+def test_cam_snap_multi_camera_no_reopens(wait_for):
+    """Two cameras, each in its own service (the provider resolves
+    per index): steps on cam 0 and cam 1 run WITHOUT any reopen of
+    the other one (the ping-pong regression found on hardware)."""
+    cam0 = FakeCamService(is_open=True, current=0)
+    cam1 = FakeCamService(is_open=True, current=1)
+    services = {0: cam0, 1: cam1}
+    h = FakeHandle(DemoDriver.capabilities)
+    r = ProcedureRunner({1: h}, camera_provider=lambda i: services[i])
+    fin, errs, stopped = [], [], []
+    r.finished.connect(lambda: fin.append(True))
+    r.error.connect(errs.append)
+    r.stopped.connect(lambda: stopped.append(True))
+    assert r.run([
+        CommandStep(ProcCmd.CAM_SNAP, None,
+                    {"camera": 0, "directory": "d", "basename": "a"}),
+        CommandStep(ProcCmd.CAM_SNAP, None,
+                    {"camera": 1, "directory": "d", "basename": "b"}),
+    ])
+    assert wait_for(lambda: fin == [True])
+    # both cameras took their shot — and NEITHER was reopened
+    assert ("capture", "d", "a") in cam0.calls
+    assert ("capture", "d", "b") in cam1.calls
+    assert ("open", 0) not in cam0.calls      # was already open
+    assert ("open", 1) not in cam1.calls

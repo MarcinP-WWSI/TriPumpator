@@ -4,21 +4,25 @@ camera_gui.py -- PyQt6 layer on top of camera_core.
 Integration levels:
 
 1. CameraService (QThread)  -- signal-based API, no widgets involved.
-   The Programator integration point (the PumpWorker pattern: a
-   command queue, results via signals).
-2. CameraPreviewWidget      -- embeddable widget: live view + camera /
-                                resolution controls + capture button.
-3. CameraPreviewWindow      -- a standalone PREVIEW window around the
-                                widget for a SHARED service (the
-                                Programator's live view): preview
-                                only, X closes the camera but never
-                                stops the service.
-4. MainWindow / main()      -- standalone application (python camera_gui.py).
+   One service = ONE camera index, for its whole life (the pump
+   pattern: one pump = one port = one thread). Switching cameras
+   means ANOTHER service, never reopening this one.
+2. CameraManager            -- app-scoped owner of N services:
+   manager.service(index) creates lazily (one per index),
+   stop_all() ends them all. The Programator/main integration
+   point for MULTI-camera work.
+3. CameraPreviewWidget      -- embeddable widget: live view + controls;
+   lock_camera=<index> binds it to ONE camera (no switching combo).
+4. CameraPreviewWindow      -- a standalone PREVIEW window around the
+   widget for a SHARED service: preview only, X closes the camera
+   but never stops the service. With index= the window is BOUND to
+   that camera (one window per camera).
+5. MainWindow / main()      -- standalone application (dev tool).
 
-Test seams: CameraService(device_factory=..., scan_source=...) --
-tests inject fakes (the make_pump / pump_factory pattern). Errors
-are translated via QCoreApplication.translate("camera", ...) --
-static, thread-safe. Widget/window strings go through tr().
+Test seams: CameraService(device_factory=..., scan_source=...);
+CameraManager(device_factory=..., scan_source=...) passes them
+through to every service. Errors are translated via
+QCoreApplication.translate("camera", ...); widget strings via tr().
 """
 
 from __future__ import annotations
@@ -49,13 +53,13 @@ def _tr(text: str) -> str:
 
 
 # ===========================================================================
-# 1. CameraService -- threaded, signal-based API (main integration point)
+# 1. CameraService -- ONE camera, threaded, signal-based API
 # ===========================================================================
 class CameraService(QThread):
     """
-    All OpenCV work happens on this service's own thread; every public
-    method is safe to call from the GUI thread. Commands are queued and
-    results are reported via signals.
+    All OpenCV work for ONE camera index happens on this service's
+    own thread; every public method is safe to call from the GUI
+    thread. Commands are queued and results reported via signals.
 
     Signals:
         frame_ready(object)       np.ndarray (BGR), ~camera fps
@@ -67,8 +71,7 @@ class CameraService(QThread):
         error_occurred(str)       open failure, camera lost, etc.
 
     device_factory: test seam -- callable(index, resolution) -> an
-    object with the CameraDevice interface (open/close/is_open/
-    read_frame/capture_to_file). Default: the real CameraDevice.
+    object with the CameraDevice interface. Default: the real one.
     scan_source: test seam for scan_cameras -- callable(max_index)
     -> list[int]; default: camera_core.list_cameras.
     """
@@ -101,8 +104,11 @@ class CameraService(QThread):
     # ------------------------------------------------ public API (GUI thread)
     def open_camera(self, index: int,
                     resolution: Optional[Tuple[int, int]] = None) -> None:
-        """Open a camera. resolution=None means 'Auto' (highest
-        supported). Result via camera_opened / error_occurred."""
+        """Open THIS service's camera. Per the one-camera rule the
+        index is whatever the caller owns this service for; a
+        mismatched index reopens (the only legal 'switch' left —
+        the manager never does it). Result via camera_opened /
+        error_occurred."""
         self._commands.put(("open", index, resolution))
 
     def close_camera(self) -> None:
@@ -117,8 +123,8 @@ class CameraService(QThread):
                             int(start), int(step), int(quality)))
 
     def scan_cameras(self) -> None:
-        """Rescan cameras (releases the current one during the scan).
-        Result via cameras_found."""
+        """Rescan (releases the camera during the scan, reopens
+        after). Result via cameras_found."""
         self._commands.put(("scan",))
 
     def stop(self) -> None:
@@ -127,17 +133,14 @@ class CameraService(QThread):
         self.wait(5000)
 
     def is_camera_open(self) -> bool:
-        """True when a device is currently open. GUI-thread read:
+        """True when the device is currently open. GUI-thread read:
         the reference read is GIL-atomic; the worst race is a stale
-        True right after close — harmless, request_capture on a
-        closed device fails via its own signal."""
+        True right after close — harmless."""
         return self._device is not None and self._device.is_open
 
     def current_index(self) -> Optional[int]:
         """Index of the open camera; None when closed. GUI-thread
-        read (GIL-atomic reference). The CAM_SNAP runner compares
-        this with the step's camera arg — a preview window may
-        hold a DIFFERENT camera open than the step wants."""
+        read (GIL-atomic reference)."""
         dev = self._device
         return dev.index if dev is not None else None
 
@@ -209,7 +212,6 @@ class CameraService(QThread):
         self._close_device()
         found = self._scan_source()
         self.cameras_found.emit(found)
-        # Reopen the camera we had, if it is still there.
         if previous is not None and previous in found:
             self._open_device(previous, self._last_resolution)
 
@@ -226,18 +228,64 @@ class CameraService(QThread):
 
 
 # ===========================================================================
-# 2. CameraPreviewWidget -- embeddable widget
+# 2. CameraManager -- one service PER CAMERA INDEX (app-scoped)
+# ===========================================================================
+class CameraManager:
+    """Owns one CameraService per camera index — the pump pattern
+    (one pump = one port = one thread; one camera = one index = one
+    thread). A camera opened once STAYS open in its service: no
+    reopen ping-pong between preview and CAM_SNAP steps (the
+    slowness found with two cameras on a single shared service).
+
+    service(index): lazily creates AND starts the service for that
+    index; the same object every time. Also the runner's provider:
+    ProcedureRunner(camera_provider=manager.service).
+    stop_all(): ends every service (aboutToQuit in main.py).
+
+    The manager holds no Qt parent — services are QThreads kept
+    alive by the dict; stop_all() before app exit is the contract.
+    """
+
+    def __init__(self, *,
+                 device_factory: Optional[Callable] = None,
+                 scan_source: Optional[Callable] = None):
+        self._device_factory = device_factory
+        self._scan_source = scan_source
+        self._services: dict[int, CameraService] = {}
+
+    def service(self, index: int) -> CameraService:
+        """The (started) service of ONE camera index. Created on
+        first use; identity preserved afterwards."""
+        if index not in self._services:
+            svc = CameraService(device_factory=self._device_factory,
+                                scan_source=self._scan_source)
+            svc.start()
+            self._services[index] = svc
+        return self._services[index]
+
+    def stop_all(self) -> None:
+        """Stop every service, releasing every camera."""
+        for svc in self._services.values():
+            svc.stop()
+        self._services.clear()
+
+
+# ===========================================================================
+# 3. CameraPreviewWidget -- embeddable widget
 # ===========================================================================
 class CameraPreviewWidget(QWidget):
     """
     Live view + capture button + (optional) camera/resolution controls.
 
-    The widget either creates its own CameraService or reuses one passed
-    in the constructor (a shared service: it is then NEVER stopped by
-    the widget — the host owns the lifecycle). Capture output settings
-    (directory, name base, counter start/step) are configurable via
-    set_output_settings(). show_capture=False builds a pure preview
-    (no button, no Space shortcut) — the CameraPreviewWindow mode.
+    The widget either creates its own CameraService or reuses one
+    passed in the constructor (a shared service: never stopped by
+    the widget — the host owns the lifecycle).
+
+    lock_camera=<index>: bind the widget to ONE camera — the
+    switching combo hides, the bound camera auto-opens after the
+    first scan (no user step). This is the per-camera preview mode.
+    show_capture=False: a pure preview (no button, no Space) — the
+    CameraPreviewWindow mode.
 
     Resolution identity rides in item DATA ('Auto' -> None); the
     displayed text is translatable and never used for lookups.
@@ -251,7 +299,8 @@ class CameraPreviewWidget(QWidget):
     def __init__(self, service: Optional[CameraService] = None,
                  parent: Optional[QWidget] = None, *,
                  initial_camera: Optional[int] = 0, show_controls: bool = True,
-                 debounce_s: float = 0.3, show_capture: bool = True):
+                 debounce_s: float = 0.3, show_capture: bool = True,
+                 lock_camera: Optional[int] = None):
         super().__init__(parent)
         self.owns_service = service is None
         self.service = service or CameraService(self)
@@ -259,7 +308,11 @@ class CameraPreviewWidget(QWidget):
         self._last_shot_at = 0.0
         self._last_frame: Optional[np.ndarray] = None
         self._pixmap: Optional[QPixmap] = None
-        self._initial_camera = initial_camera
+        self._lock = lock_camera
+        # a locked widget auto-opens ITS camera after the first
+        # scan — that is the point of binding
+        self._initial_camera = lock_camera if lock_camera is not None \
+            else initial_camera
         self._show_capture = show_capture
 
         # capture output defaults -- override with set_output_settings()
@@ -311,10 +364,9 @@ class CameraPreviewWidget(QWidget):
         self.service.scan_cameras()
 
     def shutdown(self) -> None:
-        """Stop the underlying service thread. The standalone app and
-        aboutToQuit (when the widget owns the service) do this for you;
-        with an INJECTED (shared) service the host manages it — this
-        widget must never stop it."""
+        """Stop the underlying service thread. Only meaningful when
+        the widget OWNS the service; an injected (shared) service is
+        the host's business — this widget must never stop it."""
         if self.service is not None and self.service.isRunning():
             self.service.stop()
 
@@ -331,7 +383,8 @@ class CameraPreviewWidget(QWidget):
         ch = QHBoxLayout(controls)
         ch.setContentsMargins(0, 0, 0, 0)
 
-        ch.addWidget(QLabel(self.tr("Camera:")))
+        cam_label = QLabel(self.tr("Camera:"))
+        ch.addWidget(cam_label)
         self.cam_combo = QComboBox()
         self.cam_combo.setMinimumWidth(70)
         self.cam_combo.currentTextChanged.connect(
@@ -355,6 +408,13 @@ class CameraPreviewWidget(QWidget):
             lambda _i: self._open_current_camera())
         ch.addWidget(self.res_combo)
         ch.addStretch(1)
+
+        if self._lock is not None:
+            # bound to one camera: no switching UI (opening another
+            # camera = another window, another service)
+            cam_label.hide()
+            self.cam_combo.hide()
+            rescan.hide()
 
         controls.setVisible(show_controls)
         root.addWidget(controls)
@@ -448,6 +508,11 @@ class CameraPreviewWidget(QWidget):
 
     # ------------------------------------------------------ helpers
     def _open_current_camera(self) -> None:
+        if self._lock is not None:
+            # bound: always OUR camera (the combo is hidden anyway)
+            self.service.open_camera(self._lock,
+                                     self._selected_resolution())
+            return
         text = self.cam_combo.currentText()
         if text:
             self.service.open_camera(int(text), self._selected_resolution())
@@ -485,45 +550,68 @@ class CameraPreviewWidget(QWidget):
 
 
 # ===========================================================================
-# 3. CameraPreviewWindow -- standalone preview for a SHARED service
+# 4. CameraPreviewWindow -- standalone preview for a SHARED service
 # ===========================================================================
 class CameraPreviewWindow(QWidget):
     """Live preview window for an injected (shared) CameraService —
     the Programator's camera view.
 
-    Rules (per the product decision):
-      - PREVIEW ONLY: no capture button/shortcut (show_capture=False);
-      - show_camera(index): opens the requested camera on the SHARED
-        service (switching if another one is open) and raises the
-        window;
-      - X (closeEvent) closes the CAMERA (the service stops reading
-        frames — zero traffic) but NEVER stops the service itself:
-        its lifecycle belongs to main.py; CAM_SNAP reopens the
-        camera on demand;
-      - parented to the host (the Programator) — closes with it,
-        and with the session; survives procedure end by design.
+    index=None: the old free mode (the switching combo stays;
+    show_camera(i) switches the shared service — kept for the
+    transition; the Programator goes per-camera in the next step).
 
-    KNOWN EDGE: a manual X during an in-flight CAM_SNAP makes that
-    step fail (capture_failed) — a deliberate user action.
+    index=<int>: the window is BOUND to that camera (per-camera
+    previews): the combo hides, the camera auto-opens after the
+    first scan, the title carries the index. show_camera(i) then
+    only raises the window (the binding wins).
+
+    Rules (product decision, unchanged):
+      - PREVIEW ONLY: no capture button/shortcut;
+      - X closes the CAMERA (the service stops reading frames)
+        but never the shared service itself;
+      - parented to the host — closes with it (hence with the
+        session); survives a procedure end.
     """
 
-    def __init__(self, service, parent=None):
+    def __init__(self, service, index: Optional[int] = None,
+                 parent=None):
         super().__init__(parent)
+        self._index = index
         self.setWindowFlag(Qt.WindowType.Tool, True)
-        self.setWindowTitle(self.tr("Camera preview"))
+        if index is None:
+            self.setWindowTitle(self.tr("Camera preview"))
+        else:
+            self.setWindowTitle(
+                self.tr("Camera preview — {}").format(index))
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         self.preview = CameraPreviewWidget(
             service=service, parent=self,
-            initial_camera=None,      # no auto-open: show_camera() decides
-            show_capture=False)
+            initial_camera=None,      # lock/index decides the auto-open
+            show_capture=False,
+            lock_camera=index)
         lay.addWidget(self.preview)
 
+    @property
+    def index(self) -> Optional[int]:
+        return self._index
+
     def show_camera(self, index: int) -> None:
-        """Open (or switch to) the requested camera, then raise the
-        window. Safe to call repeatedly (Run, dialog edits)."""
+        """Compat API. On a BOUND window (index set): raise only —
+        the binding wins, the argument is ignored. On a free window
+        (index=None): the old switch behavior (kept until the
+        Programator goes per-camera)."""
+        if self._index is not None:
+            self.bring_up()
+            return
         if self.preview.service.current_index() != index:
             self.preview.service.open_camera(index)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def bring_up(self) -> None:
+        """Show + raise (bound windows: the only thing needed)."""
         self.show()
         self.raise_()
         self.activateWindow()
@@ -531,13 +619,13 @@ class CameraPreviewWindow(QWidget):
     def closeEvent(self, event) -> None:
         # The user turned the preview off: close the camera so the
         # service stops reading frames — but the shared service
-        # thread itself keeps running (main.py owns it).
+        # thread itself keeps running (its owner manages it).
         self.preview.service.close_camera()
         event.accept()
 
 
 # ===========================================================================
-# 4. Standalone application (dev tool, not part of the product UI)
+# 5. Standalone application (dev tool, not part of the product UI)
 # ===========================================================================
 class MainWindow(QMainWindow):
     """Demo app: preview widget + output settings form."""

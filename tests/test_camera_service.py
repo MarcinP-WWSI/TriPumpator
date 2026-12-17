@@ -212,3 +212,66 @@ def test_preview_window_is_pure_preview(qapp):
     win = CameraPreviewWindow(service=s)
     assert win.preview.capture_btn is None
     s.stop()
+
+# ------------------------------------------------------- multi-camera
+
+
+def test_camera_manager_lazy_unique(qapp, wait_for):
+    """service(index): created once per index, started; different
+    indices -> different services. stop_all ends every thread."""
+    from Automation.camera_gui import CameraManager
+    m = CameraManager(device_factory=_factory()[0],
+                      scan_source=lambda: [0, 1])
+    s0a = m.service(0)
+    s0b = m.service(0)
+    s1 = m.service(1)
+    assert s0a is s0b                      # one service per index
+    assert s0a is not s1
+    assert s0a.isRunning() and s1.isRunning()
+
+    # services actually work: open their OWN camera on their index
+    made0: list = []
+    from Automation.camera_gui import CameraService  # noqa: F401
+    s0a.open_camera(0)
+    assert wait_for(lambda: s0a.current_index() == 0)
+    s1.open_camera(1)
+    assert wait_for(lambda: s1.current_index() == 1)
+
+    m.stop_all()
+    assert not s0a.isRunning() and not s1.isRunning()
+    fresh = m.service(0)
+    assert fresh is not s0a  # a fresh one after stop_all
+    fresh.stop()  # leave NOTHING running (GC would
+    # destroy a live QThread — found by
+    # 'QThread: Destroyed while running')
+
+
+def test_preview_window_bound_to_camera(qapp, wait_for):
+    """index=1: the window is BOUND — combo hidden, camera 1
+    auto-opens after the scan, X closes the camera but not the
+    service; show_camera(i) on a bound window only raises."""
+    from Automation.camera_gui import CameraManager, CameraPreviewWindow
+    factory, made = _factory()
+    m = CameraManager(device_factory=factory,
+                      scan_source=lambda: [0, 1])
+    svc = m.service(1)
+    win = CameraPreviewWindow(service=svc, index=1)
+
+    # bound: no switching combo visible
+    assert not win.preview.cam_combo.isVisibleTo(win)
+
+    # auto-open of THE bound camera after the first scan
+    assert wait_for(lambda: svc.current_index() == 1), \
+        "the bound camera did not auto-open"
+    assert made[-1].index == 1
+
+    # show_camera on a bound window: raise only, never a switch
+    win.show_camera(0)
+    assert svc.current_index() == 1       # binding wins
+
+    # X: camera closed, the shared service keeps running
+    win.close()
+    assert wait_for(lambda: not svc.is_camera_open()), "camera still open"
+    assert svc.isRunning(), "X must NOT stop the shared service"
+
+    m.stop_all()

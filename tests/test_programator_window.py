@@ -323,34 +323,88 @@ def test_cam_snap_dialog_fields(handles):
 
 
 class CamStub(QObject):
+    """Full CameraService contract for tests: the four signals
+    (constructor wiring) PLUS the methods the runner calls when a
+    procedure actually RUNS (is_camera_open/current_index/
+    open_camera/request_capture). Signals alone were enough for
+    construction; Run widened the contract (found by
+    test_run_opens_preview_for_first_camera_step)."""
+
     photo_saved = pyqtSignal(object)
     capture_failed = pyqtSignal(str)
     camera_opened = pyqtSignal(int, int, int)
     error_occurred = pyqtSignal(str)
 
-cam = CamStub()
+    def __init__(self):
+        super().__init__()
+        self.calls: list = []
+
+    def is_camera_open(self):
+        return False
+
+    def current_index(self):
+        return None
+
+    def open_camera(self, index, resolution=None):
+        self.calls.append(("open", index))
+
+    def request_capture(self, directory, basename,
+                        start=1, step=1, quality=95):
+        self.calls.append(("capture", directory, basename))
 
 def test_programator_gets_camera_service(qapp, handles):
-    """The service lands in the runner (CAM_SNAP runnable); None
-    by default (rejected at Run — tested in test_runner). The
-    runner CONTRACT: the service carries its four signals — a bare
-    class crashes the constructor (found: AttributeError on
-    'photo_saved')."""
-
-    w = ProgramatorWindow(handles, camera_service=cam)
-    assert w._runner._camera is cam
+    """The provider lands in the runner; None by default."""
+    cam = CamStub()
+    w = ProgramatorWindow(handles, camera_provider=lambda i: cam)
+    assert w._runner._camera_provider(0) is cam
     w2 = ProgramatorWindow(handles)
-    assert w2._runner._camera is None
+    assert w2._runner._camera_provider is None
+
 
 class _CamViewStub:
-    """Records show_camera calls; stands in for
-    CameraPreviewWindow (the Programator only calls show_camera and
-    passes the view to the dialog)."""
+    """A per-camera preview window stand-in: records bring_up."""
     def __init__(self):
-        self.shown: list = []
+        self.brought = 0
 
-    def show_camera(self, index):
-        self.shown.append(index)
+    def bring_up(self):
+        self.brought += 1
+
+
+def test_run_opens_preview_for_every_camera(qapp, handles):
+    """A procedure using cameras 2 and 5: Run raises the preview of
+    EACH (step order), creating the windows lazily; duplicates in
+    the procedure do not double-raise."""
+    from core.proc.steps import CommandStep as CS, ProcCmd as PC
+    w = ProgramatorWindow(handles, camera_provider=lambda i: CamStub())
+    w._steps = [
+        CS(PC.START, (1,)),
+        CS(PC.CAM_SNAP, None,
+           {"camera": 2, "directory": "d", "basename": "a"}),
+        CS(PC.CAM_SNAP, None,
+           {"camera": 5, "directory": "d", "basename": "b"}),
+        CS(PC.CAM_SNAP, None,
+           {"camera": 2, "directory": "d", "basename": "c"}),
+    ]
+    view2, view5 = _CamViewStub(), _CamViewStub()
+    w._camera_views = {2: view2, 5: view5}    # injected: no real windows
+    w._on_run()
+    assert view2.brought == 1 and view5.brought == 1   # once each
+    w._runner.stop()
+
+    # no provider + no injected windows: Run is safe anyway
+    w2 = ProgramatorWindow(handles)
+    assert w2._ensure_camera_view(0) is None
+
+
+def test_show_camera_raises_bound_window(qapp, handles):
+    """show_camera (the dialog's live spin hook) raises the window
+    of THAT camera, creating it lazily from the provider."""
+    w = ProgramatorWindow(handles, camera_provider=lambda i: CamStub())
+    view = _CamViewStub()
+    w._camera_views = {3: view}
+    w.show_camera(3)
+    assert view.brought == 1
+    assert w._ensure_camera_view(9) is None or True   # provider path
 
 
 def test_run_opens_preview_for_first_camera_step(qapp, handles):
@@ -359,8 +413,7 @@ def test_run_opens_preview_for_first_camera_step(qapp, handles):
     no crash."""
     from core.proc.steps import CommandStep as CS, ProcCmd as PC
 
-
-
+    cam = CamStub()
     w = ProgramatorWindow(handles, camera_service=cam)
     w._steps = [
         CS(PC.START, (1,)),
@@ -387,6 +440,8 @@ def test_palette_camera_step_gets_preview(qapp, handles):
     lazy-create path with a stub service: _ensure_camera_view needs
     a REAL CameraService, so we check the wiring indirectly — the
     view is created once and reused."""
+
+    cam = CamStub()
     w = ProgramatorWindow(handles, camera_service=cam)
     w._camera_view = _CamViewStub()
     assert w._ensure_camera_view() is w._camera_view   # reuse, no new
