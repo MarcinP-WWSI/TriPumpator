@@ -1,4 +1,5 @@
-"""ProgramatorWindow tests — ported from __main__ (1–14).
+"""ProgramatorWindow tests — ported from __main__ (1–14) + the
+camera (CAM_SNAP) suite.
 
 Modular class factories; fresh handles per test; qapp everywhere
 (windows + runner QTimers)."""
@@ -7,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from PyQt6.QtCore import Qt, pyqtSignal, QObject
+from PyQt6.QtCore import QObject, Qt, pyqtSignal
 
 from core.pump.base import Op, PumpStatus
 from core.pump.demo import DemoDriver
@@ -62,8 +63,46 @@ def w(qapp, handles):
     return win
 
 
+class CamStub(QObject):
+    """Full CameraService contract for tests: the four signals
+    (constructor wiring) PLUS the methods the runner calls when a
+    procedure actually RUNS."""
+
+    photo_saved = pyqtSignal(object)
+    capture_failed = pyqtSignal(str)
+    camera_opened = pyqtSignal(int, int, int)
+    error_occurred = pyqtSignal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.calls: list = []
+
+    def is_camera_open(self):
+        return False
+
+    def current_index(self):
+        return None
+
+    def open_camera(self, index, resolution=None):
+        self.calls.append(("open", index))
+
+    def request_capture(self, directory, basename,
+                        start=1, step=1, quality=95):
+        self.calls.append(("capture", directory, basename))
+
+
+class _CamViewStub:
+    """A per-camera preview window stand-in: records bring_up."""
+
+    def __init__(self):
+        self.brought = 0
+
+    def bring_up(self):
+        self.brought += 1
+
+
 def test_palette_from_registry(w):
-    """1. Palette = commands + a single Condition… entry."""
+    """1. Palette = commands + a single IF… entry."""
     from core.proc.steps import PROC_COMMANDS
     assert w.palette.count() == len(PROC_COMMANDS) + 1
     labels = {w.palette.item(i).text()
@@ -300,6 +339,10 @@ def test_tool_flag(qapp, handles):
     w2 = ProgramatorWindow(handles)
     assert bool(w2.windowFlags() & Qt.WindowType.Tool)
 
+
+# ------------------------------------------------------------- cameras
+
+
 def test_cam_snap_dialog_fields(handles):
     """CAM_SNAP dialog: camera spin (int), directory/basename
     edits; result_step round-trips the args."""
@@ -322,38 +365,9 @@ def test_cam_snap_dialog_fields(handles):
     assert st2.args["directory"] == "" and st2.args["basename"] == ""
 
 
-class CamStub(QObject):
-    """Full CameraService contract for tests: the four signals
-    (constructor wiring) PLUS the methods the runner calls when a
-    procedure actually RUNS (is_camera_open/current_index/
-    open_camera/request_capture). Signals alone were enough for
-    construction; Run widened the contract (found by
-    test_run_opens_preview_for_first_camera_step)."""
-
-    photo_saved = pyqtSignal(object)
-    capture_failed = pyqtSignal(str)
-    camera_opened = pyqtSignal(int, int, int)
-    error_occurred = pyqtSignal(str)
-
-    def __init__(self):
-        super().__init__()
-        self.calls: list = []
-
-    def is_camera_open(self):
-        return False
-
-    def current_index(self):
-        return None
-
-    def open_camera(self, index, resolution=None):
-        self.calls.append(("open", index))
-
-    def request_capture(self, directory, basename,
-                        start=1, step=1, quality=95):
-        self.calls.append(("capture", directory, basename))
-
-def test_programator_gets_camera_service(qapp, handles):
-    """The provider lands in the runner; None by default."""
+def test_programator_gets_camera_provider(qapp, handles):
+    """The provider lands in the runner; None by default (CAM_SNAP
+    rejected at Run — tested in test_runner)."""
     cam = CamStub()
     w = ProgramatorWindow(handles, camera_provider=lambda i: cam)
     assert w._runner._camera_provider(0) is cam
@@ -361,29 +375,18 @@ def test_programator_gets_camera_service(qapp, handles):
     assert w2._runner._camera_provider is None
 
 
-class _CamViewStub:
-    """A per-camera preview window stand-in: records bring_up."""
-    def __init__(self):
-        self.brought = 0
-
-    def bring_up(self):
-        self.brought += 1
-
-
 def test_run_opens_preview_for_every_camera(qapp, handles):
-    """A procedure using cameras 2 and 5: Run raises the preview of
-    EACH (step order), creating the windows lazily; duplicates in
-    the procedure do not double-raise."""
-    from core.proc.steps import CommandStep as CS, ProcCmd as PC
+    """A procedure using cameras 2 and 5 (2 twice): Run raises the
+    preview of EACH used camera — once per camera, in step order."""
     w = ProgramatorWindow(handles, camera_provider=lambda i: CamStub())
     w._steps = [
-        CS(PC.START, (1,)),
-        CS(PC.CAM_SNAP, None,
-           {"camera": 2, "directory": "d", "basename": "a"}),
-        CS(PC.CAM_SNAP, None,
-           {"camera": 5, "directory": "d", "basename": "b"}),
-        CS(PC.CAM_SNAP, None,
-           {"camera": 2, "directory": "d", "basename": "c"}),
+        CommandStep(ProcCmd.START, (1,)),
+        CommandStep(ProcCmd.CAM_SNAP, None,
+                    {"camera": 2, "directory": "d", "basename": "a"}),
+        CommandStep(ProcCmd.CAM_SNAP, None,
+                    {"camera": 5, "directory": "d", "basename": "b"}),
+        CommandStep(ProcCmd.CAM_SNAP, None,
+                    {"camera": 2, "directory": "d", "basename": "c"}),
     ]
     view2, view5 = _CamViewStub(), _CamViewStub()
     w._camera_views = {2: view2, 5: view5}    # injected: no real windows
@@ -391,57 +394,17 @@ def test_run_opens_preview_for_every_camera(qapp, handles):
     assert view2.brought == 1 and view5.brought == 1   # once each
     w._runner.stop()
 
-    # no provider + no injected windows: Run is safe anyway
+    # no provider + no injected windows: no view, Run is safe anyway
     w2 = ProgramatorWindow(handles)
     assert w2._ensure_camera_view(0) is None
 
 
 def test_show_camera_raises_bound_window(qapp, handles):
     """show_camera (the dialog's live spin hook) raises the window
-    of THAT camera, creating it lazily from the provider."""
+    of THAT camera (injected; no real window is created here — the
+    provider path would need a real service)."""
     w = ProgramatorWindow(handles, camera_provider=lambda i: CamStub())
     view = _CamViewStub()
     w._camera_views = {3: view}
     w.show_camera(3)
     assert view.brought == 1
-    assert w._ensure_camera_view(9) is None or True   # provider path
-
-
-def test_run_opens_preview_for_first_camera_step(qapp, handles):
-    """A procedure with camera steps: Run opens the preview at the
-    FIRST camera step's camera. No camera service -> no preview,
-    no crash."""
-    from core.proc.steps import CommandStep as CS, ProcCmd as PC
-
-    cam = CamStub()
-    w = ProgramatorWindow(handles, camera_service=cam)
-    w._steps = [
-        CS(PC.START, (1,)),
-        CS(PC.CAM_SNAP, None,
-           {"camera": 2, "directory": "d", "basename": "a"}),
-        CS(PC.CAM_SNAP, None,
-           {"camera": 5, "directory": "d", "basename": "b"}),
-    ]
-    view = _CamViewStub()
-    w._camera_view = view          # inject: skip the real window
-    w._on_run()
-    assert view.shown == [2]        # the FIRST camera step wins
-    w._runner.stop()
-
-    # no camera service: _ensure_camera_view returns None, Run is
-    # safe anyway (the runner rejects CAM_SNAP at its own gate)
-    w2 = ProgramatorWindow(handles)      # camera_service=None
-    assert w2._ensure_camera_view() is None
-
-
-def test_palette_camera_step_gets_preview(qapp, handles):
-    """Adding a camera step from the palette hands the preview
-    window to the dialog (live-following). Verified through the
-    lazy-create path with a stub service: _ensure_camera_view needs
-    a REAL CameraService, so we check the wiring indirectly — the
-    view is created once and reused."""
-
-    cam = CamStub()
-    w = ProgramatorWindow(handles, camera_service=cam)
-    w._camera_view = _CamViewStub()
-    assert w._ensure_camera_view() is w._camera_view   # reuse, no new

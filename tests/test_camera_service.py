@@ -3,8 +3,8 @@
 The service is tested against a FAKE device factory (the make_pump
 pattern): scripted open/capture/fail behaviors, zero hardware. The
 real-camera tests live in test_camera_core.py; here only the
-thread+signal mechanics — plus the CameraPreviewWindow wiring on
-the REAL service with fake devices.
+thread+signal mechanics — plus the CameraPreviewWindow wiring and
+the CameraManager on the REAL service class with fake devices.
 """
 
 from __future__ import annotations
@@ -15,7 +15,9 @@ import numpy as np
 import pytest
 
 from Automation.camera_core import CameraError
-from Automation.camera_gui import CameraPreviewWindow, CameraService
+from Automation.camera_gui import (
+    CameraManager, CameraPreviewWindow, CameraService,
+)
 
 
 class FakeDevice:
@@ -171,10 +173,10 @@ def test_current_index(svc, wait_for):
 
 
 def test_preview_window_wiring(qapp, wait_for):
-    """CameraPreviewWindow on a REAL service with fake devices:
-    construction scans (no auto-open), show_camera opens the
-    requested camera and switches, X closes the camera but NOT the
-    service."""
+    """FREE window (index=None) on a REAL service with fake
+    devices: construction scans (no auto-open), show_camera opens
+    the requested camera and switches, X closes the camera but NOT
+    the service."""
     factory, made = _factory()
     s = CameraService(device_factory=factory,
                       scan_source=lambda: [0, 1])
@@ -213,13 +215,13 @@ def test_preview_window_is_pure_preview(qapp):
     assert win.preview.capture_btn is None
     s.stop()
 
+
 # ------------------------------------------------------- multi-camera
 
 
 def test_camera_manager_lazy_unique(qapp, wait_for):
     """service(index): created once per index, started; different
     indices -> different services. stop_all ends every thread."""
-    from Automation.camera_gui import CameraManager
     m = CameraManager(device_factory=_factory()[0],
                       scan_source=lambda: [0, 1])
     s0a = m.service(0)
@@ -230,8 +232,6 @@ def test_camera_manager_lazy_unique(qapp, wait_for):
     assert s0a.isRunning() and s1.isRunning()
 
     # services actually work: open their OWN camera on their index
-    made0: list = []
-    from Automation.camera_gui import CameraService  # noqa: F401
     s0a.open_camera(0)
     assert wait_for(lambda: s0a.current_index() == 0)
     s1.open_camera(1)
@@ -240,17 +240,16 @@ def test_camera_manager_lazy_unique(qapp, wait_for):
     m.stop_all()
     assert not s0a.isRunning() and not s1.isRunning()
     fresh = m.service(0)
-    assert fresh is not s0a  # a fresh one after stop_all
-    fresh.stop()  # leave NOTHING running (GC would
-    # destroy a live QThread — found by
-    # 'QThread: Destroyed while running')
+    assert fresh is not s0a        # a fresh one after stop_all
+    fresh.stop()                   # leave NOTHING running (GC would
+                                   # destroy a live QThread — found by
+                                   # 'QThread: Destroyed while running')
 
 
 def test_preview_window_bound_to_camera(qapp, wait_for):
-    """index=1: the window is BOUND — combo hidden, camera 1
-    auto-opens after the scan, X closes the camera but not the
-    service; show_camera(i) on a bound window only raises."""
-    from Automation.camera_gui import CameraManager, CameraPreviewWindow
+    """index=1: the window is BOUND — combo hidden, camera 1 opens,
+    X closes the camera but not the service; show_camera(i) on a
+    bound window only raises (no switch)."""
     factory, made = _factory()
     m = CameraManager(device_factory=factory,
                       scan_source=lambda: [0, 1])
@@ -260,9 +259,9 @@ def test_preview_window_bound_to_camera(qapp, wait_for):
     # bound: no switching combo visible
     assert not win.preview.cam_combo.isVisibleTo(win)
 
-    # auto-open of THE bound camera after the first scan
+    # THE bound camera is open
     assert wait_for(lambda: svc.current_index() == 1), \
-        "the bound camera did not auto-open"
+        "the bound camera did not open"
     assert made[-1].index == 1
 
     # show_camera on a bound window: raise only, never a switch
@@ -274,4 +273,66 @@ def test_preview_window_bound_to_camera(qapp, wait_for):
     assert wait_for(lambda: not svc.is_camera_open()), "camera still open"
     assert svc.isRunning(), "X must NOT stop the shared service"
 
+    m.stop_all()
+
+
+def test_bound_widget_opens_directly_no_scan(qapp, wait_for):
+    """THE FIX for 'both previews dead until the first procedure
+    run': a bound window opens its camera DIRECTLY — the scan
+    (list_cameras probing every index by opening it — seconds each
+    on Windows DSHOW, colliding with other cameras' services) is
+    never fired."""
+    factory, made = _factory()
+    scans: list = []
+
+    def recording_scan(max_index=4):
+        scans.append(max_index)
+        return [0]
+
+    m = CameraManager(device_factory=factory,
+                      scan_source=recording_scan)
+    svc = m.service(0)
+    win = CameraPreviewWindow(service=svc, index=0)
+
+    assert wait_for(lambda: svc.current_index() == 0), \
+        "no direct open"
+    assert made[-1].index == 0
+    assert scans == [], "a bound preview must NOT scan"
+    m.stop_all()
+
+
+def test_bring_up_reopens_closed_camera(qapp, wait_for):
+    """bring_up SELF-HEALS: a camera closed earlier (X, unplug)
+    reopens when the window is raised — the preview never sits
+    dead."""
+    factory, made = _factory()
+    m = CameraManager(device_factory=factory, scan_source=lambda: [0])
+    svc = m.service(0)
+    win = CameraPreviewWindow(service=svc, index=0)
+    assert wait_for(lambda: svc.current_index() == 0)
+
+    svc.close_camera()
+    assert wait_for(lambda: not svc.is_camera_open())
+
+    win.bring_up()                       # self-heal: reopen
+    assert wait_for(lambda: svc.current_index() == 0), \
+        "bring_up did not reopen the closed camera"
+    m.stop_all()
+
+
+def test_reopen_button_refreshes(qapp, wait_for):
+    """The ⟳ Reopen button: a full close+open even while the
+    camera is running (a fresh device handle)."""
+    factory, made = _factory()
+    m = CameraManager(device_factory=factory, scan_source=lambda: [0])
+    svc = m.service(0)
+    win = CameraPreviewWindow(service=svc, index=0)
+    assert wait_for(lambda: svc.current_index() == 0)
+    n_made = len(made)
+
+    win.refresh_btn.click()
+    assert wait_for(lambda: len(made) == n_made + 1), \
+        "no fresh device after Reopen"
+    assert wait_for(lambda: svc.current_index() == 0)
+    assert made[-2].close_calls >= 1          # the old handle closed
     m.stop_all()
