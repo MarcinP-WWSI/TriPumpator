@@ -238,3 +238,15 @@ def test_language_setting(src, fake_settings_cls):
     # default without a record: English
     s2 = make(src, fake_settings_cls(), [])
     assert s2.lang_combo.currentData() == "en"
+
+def test_json_settings_app_singleton(tmp_path):
+    """JsonSettings() on the APP path is ONE instance per process —
+    the stale-dict wipe class killer (found twice: the collapse
+    toggle; the whole-geometry default-at-app-start). Explicit
+    paths stay separate."""
+    from ui.selector_window import JsonSettings
+    a = JsonSettings()
+    b = JsonSettings()
+    assert a is b                       # ONE instance for the app file
+    j = JsonSettings(tmp_path / "x.json")
+    assert j is not a                  # explicit paths: separate

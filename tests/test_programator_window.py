@@ -441,3 +441,18 @@ def test_close_closes_cameras_and_saves_geometry(qapp, handles):
     w.close()
     assert view.win_closed and view.saved and view.cam_closed
     assert w._camera_views == {}          # no stale windows
+
+def test_load_opens_camera_previews(qapp, handles):
+    """LOADING a procedure with camera steps raises the previews of
+    its cameras (found: they only opened at Run)."""
+    w = ProgramatorWindow(handles, camera_provider=lambda i: CamStub())
+    view2, view5 = _CamViewStub(), _CamViewStub()
+    w._camera_views = {2: view2, 5: view5}
+    w._steps = [
+        CommandStep(ProcCmd.CAM_SNAP, None,
+                    {"camera": 2, "directory": "d", "basename": "a"}),
+        CommandStep(ProcCmd.CAM_SNAP, None,
+                    {"camera": 5, "directory": "d", "basename": "b"}),
+    ]
+    w._open_camera_previews()
+    assert view2.brought == 1 and view5.brought == 1

@@ -51,12 +51,35 @@ class JsonSettings:
     """API compatible with QSettings (value/setValue), backend: a
     JSON file.
 
+    ATOMIC SINGLETON for the application file: every JsonSettings()
+    constructed with the DEFAULT path (tripumpator.json) returns
+    THE SAME instance — one dict, one truth, one writer. Multiple
+    instances each holding their own load-time snapshot used to
+    atomically overwrite each other's keys (found TWICE: the
+    collapse toggle, then the whole-geometry wipe at session end —
+    the Programator's second instance rewrote the file with its
+    stale dict, erasing the geometries Session had saved a moment
+    earlier, so the NEXT APP START showed defaults). Explicit
+    paths (tests, tmp files) get separate instances as before.
+
     Atomic write (tmp + replace) — an interrupted write never
-    corrupts the previous file. I/O failure (e.g. a read-only disk)
-    is silent: settings are a convenience, not critical app state.
+    corrupts the previous file. I/O failure (e.g. a read-only
+    disk) is silent: settings are a convenience, not critical app
+    state.
     """
 
+    _app_instance: "JsonSettings | None" = None
+
+    def __new__(cls, path: Path | str = SETTINGS_PATH):
+        if Path(path) == SETTINGS_PATH:
+            if cls._app_instance is None:
+                cls._app_instance = super().__new__(cls)
+            return cls._app_instance
+        return super().__new__(cls)      # explicit path: a fresh object
+
     def __init__(self, path: Path | str = SETTINGS_PATH):
+        if getattr(self, "_path", None) is not None:
+            return    # singleton re-construction: KEEP the live state
         self._path = Path(path)
         self._d: dict = {}
         try:

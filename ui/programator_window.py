@@ -503,6 +503,15 @@ class ProgramatorWindow(QMainWindow):
                     seen.append(i)
         return seen
 
+    def _open_camera_previews(self) -> None:
+        """Raise the preview window of EVERY camera the procedure
+        uses (creating lazily) — used at Run AND after LOADING a
+        procedure (found: a loaded procedure with camera steps left
+        the previews closed until Run)."""
+        for index in self._camera_indices():
+            if (view := self._ensure_camera_view(index)) is not None:
+                view.bring_up()
+
     # ------------------------------------------------------------ list
 
     def _refresh_list(self, select: int | None = None) -> None:
@@ -644,6 +653,9 @@ class ProgramatorWindow(QMainWindow):
             return
         self._steps = steps
         self._refresh_list()
+        # a loaded procedure with camera steps gets its previews up
+        # right away (aim the cameras before editing/running)
+        self._open_camera_previews()
         self.status_label.setText(
             self.tr("loaded: {} ({})").format(
                 Path(path).name, len(steps)))
