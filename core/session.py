@@ -260,7 +260,8 @@ class Session(QObject):
         geo = self._stored_geometry("programator")
         if self._programator is None:
             prog = ProgramatorWindow(
-                self._pumps, camera_provider=self._camera_provider)
+                self._pumps, camera_provider=self._camera_provider,
+                settings=self._settings)
             prog._runner.finished.connect(self.stop_all)
             prog._runner.stopped.connect(self.stop_all)
             self._programator = prog

@@ -339,3 +339,21 @@ def test_camera_service_passed_to_programator(
     s.main_panel.open_programator.emit()
     assert s._programator._runner._camera_provider(0) is cam
     s.shutdown_all()
+
+def test_programator_shares_session_settings(
+        fake_handle_cls, fake_settings_cls, qapp):
+    """The Programator writes preview geometries through Session's
+    settings instance — ONE dict for the whole session. A second
+    instance would atomically wipe Session's fresh geometries on
+    prog close (the 'geometry sometimes doesn't stick' bug — the
+    collapse-toggle stale-dict lesson)."""
+    st = fake_settings_cls()
+    fakes = [fake_handle_cls(), fake_handle_cls()]
+    n: list = []
+    s = Session(pump_factory=lambda p, k, **kw:
+                n.append(1) or fakes[len(n) - 1])
+    s._settings = st
+    s.start([(None, DEMO), (None, DEMO)])
+    s.main_panel.open_programator.emit()
+    assert s._programator._cam_settings is st
+    s.shutdown_all()

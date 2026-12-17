@@ -339,36 +339,43 @@ def test_reopen_button_refreshes(qapp, wait_for):
 
 
 def test_open_in_flight_second_open_is_noop(qapp, wait_for):
-    """Second open of the SAME index while the first is in flight:
-    dropped (no second device built). Reopen button still works
-    afterwards (close clears the in-flight marker)."""
-    # a factory with a slow open: the device opens over several
-    # read calls (open_delay_frames), simulating DSHOW + warmup
-    factory, made = _factory(open_delay_frames=50)
-    s = CameraService(device_factory=factory, scan_source=lambda: [0])
-    s.start()
-    # NOTE: FakeDevice.open() is instant; the DELAY is in read_frame.
-    # To simulate a slow OPEN we slow the factory itself:
+    """The 'sometimes loads dead' FIX, verified: while the first
+    open of a camera is in flight (a slow factory = the DSHOW
+    window), is_camera_open() reports True and a racing second open
+    (the check-then-open pattern of bring_up / the runner) is a
+    NO-OP — exactly one device gets built. A later manual reopen
+    still works (the marker clears in the open's finally)."""
     import time as _t
 
-    def slow_factory(index, resolution):
-        _t.sleep(0.2)          # in-flight window for the second open
-        return FakeDevice(index, resolution)
+    made: list = []
 
-    made.clear()
-    s2 = None
-    s2 = CameraService(device_factory=slow_factory,
-                       scan_source=lambda: [0])
-    s2.start()
-    s2.open_camera(0)
-    _t.sleep(0.05)             # the first open is in flight now
-    s2.open_camera(0)          # the racing second open (bring_up)
-    assert wait_for(lambda: len(made) == 1), \
-        "the second open built another device!"
-    assert wait_for(lambda: s2.is_camera_open())
-    # and a manual reopen still works: close clears the marker
-    s2.close_camera()
-    s2.open_camera(0)
-    assert wait_for(lambda: len(made) == 2)
-    s2.stop()
-    s.stop()
+    def slow_factory(index, resolution):
+        _t.sleep(0.2)             # the in-flight window (DSHOW+warm-up)
+        dev = FakeDevice(index, resolution)
+        made.append(dev)          # THE fix vs the draft: append HERE
+        return dev
+
+    s = CameraService(device_factory=slow_factory,
+                      scan_source=lambda: [0])
+    s.start()
+    try:
+        s.open_camera(0)          # the first open — slow
+        # wait until the open is IN FLIGHT (the marker armed). A
+        # fixed sleep here would race the thread's msleep(50) wake
+        # — a coin flip (my flaw in the earlier version).
+        assert wait_for(lambda: s.is_camera_open(), timeout=2.0), \
+            "the first open never went in flight"
+        s.open_camera(0)          # the racing second open (bring_up)
+        assert wait_for(lambda: len(made) == 1), \
+            "the second open built another device!"
+        assert wait_for(lambda: s.current_index() == 0)
+        # a manual reopen after everything: close, then a fresh
+        # open -> a NEW device (the marker cleared in finally)
+        s.close_camera()
+        s.open_camera(0)
+        assert wait_for(lambda: len(made) == 2)
+    finally:
+        s.stop()                  # NEVER leak a running QThread (a
+                                   # leaked one destabilizes the whole
+                                   # pytest process — the suspected
+                                   # cause of the test_worker flake)

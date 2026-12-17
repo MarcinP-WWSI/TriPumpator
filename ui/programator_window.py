@@ -358,14 +358,25 @@ class ProgramatorWindow(QMainWindow):
     closed = pyqtSignal()
 
     def __init__(self, handles: dict[int, PumpHandle],
-                 camera_provider=None, parent=None):
+                 camera_provider=None, parent=None, settings=None):
         super().__init__(parent)
         self.setWindowFlag(Qt.WindowType.Tool, True)
         self.setWindowTitle(self.tr("TriPumpator — Programator"))
         self._handles = dict(handles)
         self._camera_provider = camera_provider
         self._camera_views: dict[int, object] = {}  # index -> window
-        self._cam_settings = JsonSettings()
+        # ONE settings instance for the whole session (passed by
+        # Session): preview geometries go through the SAME dict
+        # Session writes. A SECOND JsonSettings here would write a
+        # STALE dict on prog close and atomically wipe Session's
+        # fresh geometries — found as 'the whole geometry sometimes
+        # doesn't stick'. The collapse-toggle lesson, not repeated
+        # this time.
+        if settings is not None:
+            self._cam_settings = settings
+        else:
+            from ui.selector_window import JsonSettings
+            self._cam_settings = JsonSettings()  # standalone/tests
         self._runner = ProcedureRunner(self._handles,
                                        camera_provider=camera_provider)
         self._steps: list = []
@@ -666,16 +677,23 @@ class ProgramatorWindow(QMainWindow):
         self.error_label.setText(msg)
 
     def closeEvent(self, event) -> None:
-        # END OF SESSION closes the cameras too (product decision):
-        # the preview windows are parented here, so they close with
-        # us — but a parent-close does NOT run their closeEvent in a
-        # guaranteed order, hence: save geometries + close cameras
-        # EXPLICITLY, before the runner teardown.
-        for view in self._camera_views.values():
-            if hasattr(view, "save_geometry"):
-                view.save_geometry()
-            if hasattr(view, "preview"):
-                view.preview.service.close_camera()
+        # END OF SESSION: the preview WINDOWS close too — not only
+        # the cameras. A parent close does NOT close top-level
+        # children (Qt destroys them later, at GC, without running
+        # closeEvents) — found on hardware: the windows stayed
+        # visible after the session ended. Hence: explicit close of
+        # each window (its closeEvent saves the geometry + closes
+        # the camera), then drop the references.
+        for view in list(self._camera_views.values()):
+            if hasattr(view, "close"):
+                view.close()  # real window: hide + closeEvent
+            else:
+                # test stubs: the two things a real closeEvent does
+                if hasattr(view, "save_geometry"):
+                    view.save_geometry()
+                if hasattr(view, "preview"):
+                    view.preview.service.close_camera()
+        self._camera_views.clear()
         if self._runner.is_running():
             self._runner.stop()
         self.closed.emit()

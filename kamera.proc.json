@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "kind": "command",
+      "cmd": "CAM_SNAP",
+      "pumps": null,
+      "args": {
+        "camera": 0,
+        "directory": "C:/Zdjecia/Mikroskop",
+        "basename": "AAAA"
+      }
+    }
+  ]
+}

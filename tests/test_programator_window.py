@@ -412,14 +412,16 @@ def test_show_camera_raises_bound_window(qapp, handles):
     assert view.brought == 1
 
 def test_close_closes_cameras_and_saves_geometry(qapp, handles):
-    """closeEvent: every preview saves its geometry and its camera
-    gets closed (the end-of-session rule)."""
+    """closeEvent (session end): every preview WINDOW closes (not
+    just the camera — found on hardware), geometry saved, cameras
+    released, no stale references left."""
     w = ProgramatorWindow(handles, camera_provider=lambda i: CamStub())
 
     class _GeoView:
         def __init__(self):
             self.saved = False
             self.cam_closed = False
+            self.win_closed = False
             self.preview = types.SimpleNamespace(
                 service=types.SimpleNamespace(
                     close_camera=lambda: setattr(self, "cam_closed",
@@ -428,7 +430,14 @@ def test_close_closes_cameras_and_saves_geometry(qapp, handles):
         def save_geometry(self):
             self.saved = True
 
+        def close(self):
+            self.win_closed = True
+            # a real closeEvent does both; the stub mirrors it
+            self.save_geometry()
+            self.preview.service.close_camera()
+
     view = _GeoView()
     w._camera_views = {0: view}
     w.close()
-    assert view.saved and view.cam_closed
+    assert view.win_closed and view.saved and view.cam_closed
+    assert w._camera_views == {}          # no stale windows
