@@ -1,25 +1,27 @@
 {
   "rows": [
     [
-      "COM9",
-      "p11-elite",
+      null,
+      "demo",
       {
         "diameter": 10.0,
         "force": 50.0
       }
     ],
     [
-      "COM7",
-      "wpi-al1000",
+      null,
+      "demo",
       {
-        "diameter": 10.0
+        "diameter": 10.0,
+        "force": 50.0
       }
     ],
     [
-      "COM8",
-      "wpi-al1000",
+      null,
+      "demo",
       {
-        "diameter": 10.0
+        "diameter": 10.0,
+        "force": 50.0
       }
     ]
   ],
@@ -28,7 +30,7 @@
   "al1000_safe_mode": false,
   "pump1_geometry": "AdnQywADAAAAAAAAAAAAFwAAAb8AAAEQAAAAAgAAABkAAAG9AAABDgAAAAAAAAAAAyAAAAACAAAAGQAAAb0AAAEO",
   "pump2_geometry": "AdnQywADAAAAAAAAAAAAFwAAAb8AAAEQAAAAAgAAABkAAAG9AAABDgAAAAAAAAAAAyAAAAACAAAAGQAAAb0AAAEO",
-  "pump3_geometry": "AdnQywADAAAAAAJTAAAAEwAAA28AAAFCAAACUwAAADEAAANvAAABQgAAAAAAAAAABgAAAAJTAAAAMQAAA28AAAFC",
+  "pump3_geometry": "AdnQywADAAAAAAJTAAAAEwAAA28AAAFYAAACUwAAADEAAANvAAABWAAAAAAAAAAABgAAAAJTAAAAMQAAA28AAAFY",
   "main_geometry": "AdnQywADAAAAAAABAAAAFwAAAzwAAACmAAAAAwAAABkAAAM6AAAApAAAAAAAAAAAAyAAAAADAAAAGQAAAzoAAACk",
   "programator_geometry": "AdnQywADAAAAAAAAAAAAFwAAAhgAAAFgAAAAAgAAABkAAAIWAAABXgAAAAAAAAAAAyAAAAACAAAAGQAAAhYAAAFe",
   "pump3_settings_collapsed": true,

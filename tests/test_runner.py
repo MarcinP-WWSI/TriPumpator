@@ -464,7 +464,8 @@ class FakeCamService(QObject):
     """A CameraService stand-in: the signal API without a thread.
     Scriptable failures; calls recorded. Direct emits — the runner
     slots run in the same (GUI) thread, like the real queued
-    delivery ends up."""
+    delivery ends up. current_index() mirrors the service contract
+    (the CAM_SNAP match key)."""
 
     photo_saved = pyqtSignal(object)
     capture_failed = pyqtSignal(str)
@@ -472,15 +473,21 @@ class FakeCamService(QObject):
     error_occurred = pyqtSignal(str)
 
     def __init__(self, *, is_open=False, fail_open=False,
-                 fail_capture=False):
+                 fail_capture=False, current=None):
         super().__init__()
         self.is_open = is_open
         self.fail_open = fail_open
         self.fail_capture = fail_capture
+        # the index of the "open" camera; when is_open and None,
+        # default 0 (a preview left camera 0 open)
+        self.current = 0 if (is_open and current is None) else current
         self.calls: list = []
 
     def is_camera_open(self):
         return self.is_open
+
+    def current_index(self):
+        return self.current
 
     def open_camera(self, index, resolution=None):
         self.calls.append(("open", index))
@@ -489,6 +496,7 @@ class FakeCamService(QObject):
                 f"Cannot open camera index {index}.")
             return
         self.is_open = True
+        self.current = index
         self.camera_opened.emit(index, 640, 480)
 
     def request_capture(self, directory, basename, start=1, step=1,
@@ -572,3 +580,16 @@ def test_cam_snap_without_service_rejected(wait_for):
                                   dict(_CAM_ARGS))])
     assert any("camera" in e for e in errs)
     assert not r.is_running()
+
+def test_cam_snap_switches_from_other_camera(wait_for):
+    """The preview window left camera 3 open; the step wants 0 —
+    the runner REOPENS the requested one (the current_index
+    match), then captures."""
+    cam = FakeCamService(is_open=True, current=3)
+    r, h, fin, errs, stopped = _cam_runner(cam, wait_for)
+    assert r.run([CommandStep(ProcCmd.CAM_SNAP, None, dict(_CAM_ARGS)),
+                  CommandStep(ProcCmd.STOP, (1,))])
+    assert wait_for(lambda: fin == [True])
+    assert ("open", 0) in cam.calls             # switch to the step's
+    assert ("capture", "d", "shot") in cam.calls
+    assert cam.current == 0

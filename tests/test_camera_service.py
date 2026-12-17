@@ -3,10 +3,8 @@
 The service is tested against a FAKE device factory (the make_pump
 pattern): scripted open/capture/fail behaviors, zero hardware. The
 real-camera tests live in test_camera_core.py; here only the
-thread+signal mechanics.
-
-Timing: fake devices respond instantly, so wait_for with short
-timeouts suffices; the service loop idles at 50 ms.
+thread+signal mechanics — plus the CameraPreviewWindow wiring on
+the REAL service with fake devices.
 """
 
 from __future__ import annotations
@@ -17,16 +15,11 @@ import numpy as np
 import pytest
 
 from Automation.camera_core import CameraError
-from Automation.camera_gui import CameraService
+from Automation.camera_gui import CameraPreviewWindow, CameraService
 
 
 class FakeDevice:
-    """A CameraDevice-like object, scriptable per test.
-
-    open_delay_frames: read_frame returns None for the first N
-    calls (simulating a camera that needs a moment).
-    fail_open/fail_capture: raise the respective errors.
-    """
+    """A CameraDevice-like object, scriptable per test."""
 
     def __init__(self, index=0, resolution=None, *,
                  fail_open=False, fail_capture=False,
@@ -105,16 +98,6 @@ def svc(qapp):
     s.stop()
 
 
-def _wait_for(cond, timeout: float = 3.0):
-    import time as _t
-    import pytest as _pt
-    deadline = _t.monotonic() + timeout
-    while _t.monotonic() < deadline:
-        import QApplication_hook  # noqa — placeholder guard, never imported
-        break
-    return _pt.fail("never reached")
-
-
 def test_open_and_capture(svc, qapp, wait_for):
     """open_camera -> camera_opened; request_capture ->
     photo_saved with the path from the fake device."""
@@ -141,7 +124,7 @@ def test_capture_without_camera_fails(svc, wait_for):
     assert wait_for(lambda: bool(failed)), "no capture_failed"
 
 
-def test_open_failure_emits_error(svc, wait_for):
+def test_open_failure_emits_error(qapp, wait_for):
     """A device refusing to open -> error_occurred."""
     factory, _ = _factory(fail_open=True)
     s = CameraService(device_factory=factory, scan_source=lambda: [])
@@ -174,3 +157,58 @@ def test_close_emits_closed(svc, wait_for):
     s.open_camera(0)
     s.close_camera()
     assert wait_for(lambda: closed == [True]), "no closed"
+
+
+def test_current_index(svc, wait_for):
+    """current_index: None closed, the open camera's index
+    otherwise (the CAM_SNAP match key)."""
+    s, _ = svc
+    assert s.current_index() is None
+    s.open_camera(0)
+    assert wait_for(lambda: s.current_index() == 0)
+    s.close_camera()
+    assert wait_for(lambda: s.current_index() is None)
+
+
+def test_preview_window_wiring(qapp, wait_for):
+    """CameraPreviewWindow on a REAL service with fake devices:
+    construction scans (no auto-open), show_camera opens the
+    requested camera and switches, X closes the camera but NOT the
+    service."""
+    factory, made = _factory()
+    s = CameraService(device_factory=factory,
+                      scan_source=lambda: [0, 1])
+    s.start()
+    win = CameraPreviewWindow(service=s)
+
+    # construction: scan fills the combo; no camera auto-opened
+    assert wait_for(lambda: win.preview.cam_combo.count() == 2), \
+        "no scan results in the combo"
+    assert s.current_index() is None          # no auto-open
+
+    win.show_camera(1)
+    assert wait_for(lambda: s.current_index() == 1), "camera 1 not open"
+    assert made[-1].index == 1
+
+    # switching: the service closes the old one first
+    win.show_camera(0)
+    assert wait_for(lambda: s.current_index() == 0), "camera 0 not open"
+    assert made[-2].close_calls >= 1          # the old one got closed
+
+    # X: camera closed, the shared service keeps running
+    win.close()
+    assert wait_for(lambda: not s.is_camera_open()), "camera still open"
+    assert s.isRunning(), "X must NOT stop the shared service"
+
+    s.stop()
+
+
+def test_preview_window_is_pure_preview(qapp):
+    """show_capture=False: no capture button (manual photos are the
+    procedure's business)."""
+    factory, _ = _factory()
+    s = CameraService(device_factory=factory, scan_source=lambda: [])
+    s.start()
+    win = CameraPreviewWindow(service=s)
+    assert win.preview.capture_btn is None
+    s.stop()

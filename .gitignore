@@ -227,3 +227,4 @@ procedures/
 *.proc.json.tmp
 output/
 *.imf
+tripumpator.json

@@ -303,16 +303,20 @@ class ProcedureRunner(QObject):
 
     def _start_camera_snap(self, step: CommandStep) -> None:
         """Order a snapshot and HOLD the procedure until the service
-        reports the result. A closed camera is opened first (the
-        'camera' arg, default 0) — the step is self-sufficient."""
+        reports the result. A closed camera — or one open on a
+        DIFFERENT index than the step asks for (the preview window
+        may be showing another camera) — is (re)opened first (the
+        'camera' arg, default 0); the step is self-sufficient."""
         self._cam_step = step
         self._arm_camera_timeout()
-        if self._camera.is_camera_open():
+        want = int(step.args.get("camera", 0))
+        if (self._camera.is_camera_open()
+                and self._camera.current_index() == want):
             self._cam_pending = "capturing"
             self._cam_request()
         else:
             self._cam_pending = "opening"
-            self._camera.open_camera(int(step.args.get("camera", 0)))
+            self._camera.open_camera(want)
 
     def _cam_request(self) -> None:
         s = self._cam_step
