@@ -6,6 +6,8 @@ Modular class factories; fresh handles per test; qapp everywhere
 
 from __future__ import annotations
 
+import types
+
 import pytest
 
 from PyQt6.QtCore import QObject, Qt, pyqtSignal
@@ -408,3 +410,25 @@ def test_show_camera_raises_bound_window(qapp, handles):
     w._camera_views = {3: view}
     w.show_camera(3)
     assert view.brought == 1
+
+def test_close_closes_cameras_and_saves_geometry(qapp, handles):
+    """closeEvent: every preview saves its geometry and its camera
+    gets closed (the end-of-session rule)."""
+    w = ProgramatorWindow(handles, camera_provider=lambda i: CamStub())
+
+    class _GeoView:
+        def __init__(self):
+            self.saved = False
+            self.cam_closed = False
+            self.preview = types.SimpleNamespace(
+                service=types.SimpleNamespace(
+                    close_camera=lambda: setattr(self, "cam_closed",
+                                                  True)))
+
+        def save_geometry(self):
+            self.saved = True
+
+    view = _GeoView()
+    w._camera_views = {0: view}
+    w.close()
+    assert view.saved and view.cam_closed

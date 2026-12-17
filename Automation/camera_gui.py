@@ -7,27 +7,44 @@ Integration levels:
    One service = ONE camera index, for its whole life (the pump
    pattern: one pump = one port = one thread). Switching cameras
    means ANOTHER service, never reopening this one.
+
+   Open idempotence: GUI-thread callers check is_camera_open()
+   then open_camera() (bring_up, the runner) — while a slow DSHOW
+   open (device handshake + warm-up, ~0.5-2 s) is in flight, the
+   check must report "open" so the second request is not even sent.
+   Invariant: _opening_index is armed ONLY in _open_device and
+   cleared ONLY in its finally; _close_device never touches it.
+   Service-thread commands are serial, so no command can ever
+   meet an armed marker (the previous open's finally has run).
+
 2. CameraManager            -- app-scoped owner of N services:
    manager.service(index) creates lazily (one per index),
    stop_all() ends them all. The Programator/main integration
    point for MULTI-camera work.
-3. CameraPreviewWidget      -- embeddable widget: live view + controls;
-   lock_camera=<index> binds it to ONE camera: it opens DIRECTLY
-   (no scan — scanning probes every index by opening it, seconds
-   each on Windows DSHOW, colliding with the other cameras'
-   services; found on hardware: 'both previews dead until the
-   first procedure run').
-4. CameraPreviewWindow      -- a standalone PREVIEW window around the
-   widget for a SHARED service: preview only, X closes the camera
-   but never stops the service. With index= the window is BOUND to
-   that camera; bring_up() SELF-HEALS (a closed camera reopens),
-   the ⟳ Reopen button forces a fresh close+open.
+
+3. CameraPreviewWidget      -- embeddable widget: live view +
+   controls. lock_camera=<index> binds it to ONE camera: the
+   camera opens DIRECTLY at construction (no scan — scanning
+   probes every index by opening it, seconds each on Windows
+   DSHOW, colliding with the other cameras' services; found on
+   hardware: 'both previews dead until the first procedure run').
+
+4. CameraPreviewWindow      -- standalone PREVIEW window for a
+   SHARED service: preview only. index= binds it to one camera
+   (per-camera previews). bring_up() self-heals (a closed camera
+   reopens; opens are idempotent). The ⟳ Reopen button forces a
+   fresh close+open. X closes the camera but never the service.
+   Geometry: camera{index}_geometry via the `settings` seam —
+   restored in __init__ (before show), saved in closeEvent AND
+   by the host's explicit save_geometry() (a parent close does
+   not run child closeEvents in a useful order).
+
 5. MainWindow / main()      -- standalone application (dev tool).
 
 Test seams: CameraService(device_factory=..., scan_source=...);
-CameraManager(device_factory=..., scan_source=...) passes them
-through to every service. Errors are translated via
-QCoreApplication.translate("camera", ...); widget strings via tr().
+CameraManager passes them through. Errors are translated via
+QCoreApplication.translate("camera", ...); widget strings via
+tr().
 """
 
 from __future__ import annotations
@@ -70,7 +87,7 @@ class CameraService(QThread):
         frame_ready(object)       np.ndarray (BGR), ~camera fps
         photo_saved(object)       Path of the saved JPEG
         capture_failed(str)      capture could not be made
-        camera_opened(int,int,int) (index, width, height) actually in use
+        camera_opened(int,int,int) (index, width, height) in use
         cameras_found(object)     list[int] after scan_cameras()
         closed()                  camera closed
         error_occurred(str)       open failure, camera lost, etc.
@@ -100,6 +117,10 @@ class CameraService(QThread):
         self._last_resolution: Optional[Tuple[int, int]] = None
         self._fail_streak = 0
         self._run = True
+        # Idempotent opens: non-None while an open command is being
+        # executed on this thread. Armed ONLY in _open_device,
+        # cleared ONLY in its finally (see the class docstring
+        # invariant — _close_device must never touch it).
         self._opening_index: Optional[int] = None
 
     # ------------------------------------------------ real device builder
@@ -110,11 +131,9 @@ class CameraService(QThread):
     # ------------------------------------------------ public API (GUI thread)
     def open_camera(self, index: int,
                     resolution: Optional[Tuple[int, int]] = None) -> None:
-        """Open THIS service's camera. Per the one-camera rule the
-        index is whatever the caller owns this service for; a
-        mismatched index reopens (the only legal 'switch' left —
-        the manager never does it). Result via camera_opened /
-        error_occurred."""
+        """Open THIS service's camera. Queue-serialized on the
+        service thread; the in-flight guard makes duplicates
+        no-ops. Result via camera_opened / error_occurred."""
         self._commands.put(("open", index, resolution))
 
     def close_camera(self) -> None:
@@ -141,15 +160,18 @@ class CameraService(QThread):
         self.wait(5000)
 
     def is_camera_open(self) -> bool:
-        """True when the device is currently open OR an open is in
-        flight (the idempotence guard for callers that check-then-
-        open). GUI-thread read: GIL-atomic."""
-        return self._device is not None and self._device.is_open \
+        """True when the device is open OR an open is in flight
+        (the idempotence key for check-then-open callers: bring_up,
+        the CAM_SNAP runner — they must not fire a second open into
+        a slow DSHOW handshake; found on hardware as 'sometimes
+        loads dead'). GUI-thread read: GIL-atomic."""
+        return (self._device is not None and self._device.is_open) \
             or self._opening_index is not None
 
     def current_index(self) -> Optional[int]:
-        """Index of the open camera; None when closed. GUI-thread
-        read (GIL-atomic reference)."""
+        """Index of the open camera; None when closed (and during
+        an in-flight open — callers use is_camera_open for that).
+        GUI-thread read (GIL-atomic reference)."""
         dev = self._device
         return dev.index if dev is not None else None
 
@@ -188,23 +210,19 @@ class CameraService(QThread):
             self._scan()
 
     def _open_device(self, index, resolution) -> None:
-        # Idempotence: an open already in flight for THIS index (or
-        # the device already open on it) -> nothing to do. A
-        # DIFFERENT index while another open is in flight: drop the
-        # new request (the first wins; the caller can re-raise via
-        # the ⟳ Reopen button — a deliberate manual action).
-        if self._opening_index == index:
-            return
+        # Idempotence guards (check-then-open callers race a slow
+        # open): an open in flight, or the device already open on
+        # this index -> nothing to do.
         if self._opening_index is not None:
             return
         if self._device is not None and self._device.is_open \
                 and self._device.index == index:
             return
-        self._opening_index = index
-        self._close_device()
+        self._opening_index = index      # armed BEFORE the slow part
         try:
+            self._close_device()         # release the previous one
             dev = self._device_factory(index, resolution)
-            dev.open()  # runs on this thread -- required
+            dev.open()  # slow: DSHOW handshake + warm-up — THIS thread
             self._device = dev
             self._last_resolution = resolution
             self._fail_streak = 0
@@ -212,15 +230,18 @@ class CameraService(QThread):
         except CameraError as exc:
             self.error_occurred.emit(_tr(str(exc)))
         finally:
-            self._opening_index = None
+            self._opening_index = None   # the ONLY clearing point
 
     def _close_device(self) -> None:
+        # NOTE: _opening_index is deliberately NOT cleared here.
+        # _open_device arms the marker and then calls this — clearing
+        # it here would reset the marker MID-OPEN and kill the whole
+        # idempotence guard (a bug found in review of the earlier
+        # fragment fix). Commands are serial on this thread, so this
+        # method never runs while an open command is in flight.
         if self._device is not None:
             self._device.close()
             self._device = None
-        # a close cancels any in-flight open marker — a fresh
-        # open_camera must not be dropped by the idempotence guard
-        self._opening_index = None
 
     def _capture(self, directory, basename, start, step, quality) -> None:
         if self._device is None or not self._device.is_open:
@@ -302,7 +323,8 @@ class CameraManager:
 # ===========================================================================
 class CameraPreviewWidget(QWidget):
     """
-    Live view + capture button + (optional) camera/resolution controls.
+    Live view + capture button + (optional) camera/resolution
+    controls.
 
     The widget either creates its own CameraService or reuses one
     passed in the constructor (a shared service: never stopped by
@@ -369,11 +391,12 @@ class CameraPreviewWidget(QWidget):
         if not self.service.isRunning():
             self.service.start()      # shared service: already running
         if self._lock is not None:
-            # BOUND: open directly. A scan here probes EVERY index by
-            # opening it — seconds each on Windows DSHOW, colliding
-            # with the other cameras' services (found on hardware:
-            # 'both previews dead until the first procedure run';
-            # CAM_SNAP opened directly, hence worked after Run).
+            # BOUND: open directly. A scan here probes EVERY index
+            # by opening it — seconds each on Windows DSHOW,
+            # colliding with the other cameras' services (found on
+            # hardware: 'both previews dead until the first
+            # procedure run'; CAM_SNAP opened directly, hence
+            # worked after Run).
             self.status.setText(self.tr("Opening camera…"))
             self.service.open_camera(self._lock)
         else:
@@ -403,8 +426,8 @@ class CameraPreviewWidget(QWidget):
 
     def shutdown(self) -> None:
         """Stop the underlying service thread. Only meaningful when
-        the widget OWNS the service; an injected (shared) service is
-        the host's business — this widget must never stop it."""
+        the widget OWNS the service; an injected (shared) service
+        is the host's business — this widget must never stop it."""
         if self.service is not None and self.service.isRunning():
             self.service.stop()
 
@@ -484,8 +507,9 @@ class CameraPreviewWidget(QWidget):
 
     # ------------------------------------------------------ slots
     def _on_capture_clicked(self) -> None:
-        # Debounced: a focused button also fires on Space, and holding
-        # Space auto-repeats -- this prevents accidental double shots.
+        # Debounced: a focused button also fires on Space, and
+        # holding Space auto-repeats -- this prevents accidental
+        # double shots.
         now = time.monotonic()
         if now - self._last_shot_at < self._debounce_s:
             return
@@ -600,14 +624,23 @@ class CameraPreviewWindow(QWidget):
     previews): the combo hides, the camera opens DIRECTLY at
     construction (no scan), the title carries the index.
 
-    index=None: the free mode (the switching combo stays;
-    show_camera(i) switches the shared service) — kept for the
-    standalone/dev usage; the Programator uses bound windows.
+    index=None: the free mode (the switching combo stays) — kept
+    for the standalone/dev usage; the Programator uses bound
+    windows.
+
+    Geometry: camera{index}_geometry in tripumpator.json via the
+    `settings` seam (the Programator passes its JsonSettings).
+    Restored in __init__ BEFORE show (the DWM frame lesson);
+    saved in OUR closeEvent (manual X) AND by the host's explicit
+    save_geometry() loop — a parent close does NOT run child
+    closeEvents in a useful order, so the Programator handles the
+    session-end path itself.
 
     Rules (product decision):
       - PREVIEW ONLY: no capture button/shortcut;
       - bring_up() SELF-HEALS: a closed camera (X earlier, an
-        unplug) reopens — a raised preview must never sit dead;
+        unplug) reopens — opens are idempotent on the service, so
+        the check-then-open race is harmless;
       - the ⟳ Reopen button: a manual fresh close+open (driver
         hiccups, replug). NOTE: reopening during an in-flight
         CAM_SNAP makes that step fail — a deliberate user action;
@@ -618,13 +651,14 @@ class CameraPreviewWindow(QWidget):
     """
 
     def __init__(self, service, index: Optional[int] = None,
-                 parent=None):
+                 parent=None, settings=None):
         super().__init__(parent)
         self._index = index
+        self._settings = settings      # JsonSettings-like; None = dev mode
         self.setWindowFlag(Qt.WindowType.Tool, True)
         if index is None:
             self.setWindowTitle(self.tr("Camera preview"))
-            self.refresh_btn = None          # free mode: no reopen UI
+            self.refresh_btn = None    # free mode: no reopen UI
         else:
             self.setWindowTitle(
                 self.tr("Camera preview — {}").format(index))
@@ -648,10 +682,32 @@ class CameraPreviewWindow(QWidget):
             show_capture=False,
             lock_camera=index)
         lay.addWidget(self.preview)
+        # GEOMETRY: restore BEFORE show. A broken/missing record
+        # falls back to defaults — silently by design.
+        if self._settings is not None and self._index is not None:
+            from PyQt6.QtCore import QByteArray
+            b64 = self._settings.value(
+                f"camera{self._index}_geometry")
+            if isinstance(b64, str) and b64:
+                try:
+                    self.restoreGeometry(
+                        QByteArray.fromBase64(b64.encode("ascii")))
+                except Exception:
+                    pass
 
     @property
     def index(self) -> Optional[int]:
         return self._index
+
+    def save_geometry(self) -> None:
+        """Persist the geometry. Called from OUR closeEvent (manual
+        X) and from the host's close loop (session end — child
+        closeEvents are not run in a useful order on parent
+        close)."""
+        if self._settings is not None and self._index is not None:
+            self._settings.setValue(
+                f"camera{self._index}_geometry",
+                self.saveGeometry().toBase64().data().decode("ascii"))
 
     def show_camera(self, index: int) -> None:
         """Compat API. On a BOUND window: raise only — the binding
@@ -667,9 +723,10 @@ class CameraPreviewWindow(QWidget):
 
     def bring_up(self) -> None:
         """Show + raise; on a BOUND window also SELF-HEAL: a closed
-        camera (X earlier, an unplug) is reopened — the preview
-        must never sit dead (found on hardware: 'dead until the
-        first procedure run')."""
+        camera (X earlier, an unplug) reopens. The open is
+        IDEMPOTENT on the service (is_camera_open reports True
+        while an open is in flight), so a check during another
+        in-flight open is a harmless no-op, not a kill."""
         if self._index is not None \
                 and not self.preview.service.is_camera_open():
             self.preview.service.open_camera(self._index)
@@ -686,9 +743,11 @@ class CameraPreviewWindow(QWidget):
             self.preview.service.open_camera(self._index)
 
     def closeEvent(self, event) -> None:
-        # The user turned the preview off: close the camera so the
-        # service stops reading frames — but the shared service
-        # thread itself keeps running (its owner manages it).
+        # Manual X: save the geometry FIRST (read it while the
+        # window is intact), then close the camera so the service
+        # stops reading frames — the shared service thread itself
+        # keeps running (its owner manages it).
+        self.save_geometry()
         self.preview.service.close_camera()
         event.accept()
 

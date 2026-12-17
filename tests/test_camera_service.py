@@ -336,3 +336,39 @@ def test_reopen_button_refreshes(qapp, wait_for):
     assert wait_for(lambda: svc.current_index() == 0)
     assert made[-2].close_calls >= 1          # the old handle closed
     m.stop_all()
+
+
+def test_open_in_flight_second_open_is_noop(qapp, wait_for):
+    """Second open of the SAME index while the first is in flight:
+    dropped (no second device built). Reopen button still works
+    afterwards (close clears the in-flight marker)."""
+    # a factory with a slow open: the device opens over several
+    # read calls (open_delay_frames), simulating DSHOW + warmup
+    factory, made = _factory(open_delay_frames=50)
+    s = CameraService(device_factory=factory, scan_source=lambda: [0])
+    s.start()
+    # NOTE: FakeDevice.open() is instant; the DELAY is in read_frame.
+    # To simulate a slow OPEN we slow the factory itself:
+    import time as _t
+
+    def slow_factory(index, resolution):
+        _t.sleep(0.2)          # in-flight window for the second open
+        return FakeDevice(index, resolution)
+
+    made.clear()
+    s2 = None
+    s2 = CameraService(device_factory=slow_factory,
+                       scan_source=lambda: [0])
+    s2.start()
+    s2.open_camera(0)
+    _t.sleep(0.05)             # the first open is in flight now
+    s2.open_camera(0)          # the racing second open (bring_up)
+    assert wait_for(lambda: len(made) == 1), \
+        "the second open built another device!"
+    assert wait_for(lambda: s2.is_camera_open())
+    # and a manual reopen still works: close clears the marker
+    s2.close_camera()
+    s2.open_camera(0)
+    assert wait_for(lambda: len(made) == 2)
+    s2.stop()
+    s.stop()

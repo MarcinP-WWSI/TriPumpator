@@ -51,7 +51,7 @@ from core.proc.storage import (
     save_procedure,
 )
 
-
+from ui.selector_window import JsonSettings
 
 def _spin(lo=0.0, hi=99999.0, dec=3, val=1.0) -> QDoubleSpinBox:
     sb = QDoubleSpinBox()
@@ -364,7 +364,8 @@ class ProgramatorWindow(QMainWindow):
         self.setWindowTitle(self.tr("TriPumpator — Programator"))
         self._handles = dict(handles)
         self._camera_provider = camera_provider
-        self._camera_views: dict[int, object] = {}   # index -> window
+        self._camera_views: dict[int, object] = {}  # index -> window
+        self._cam_settings = JsonSettings()
         self._runner = ProcedureRunner(self._handles,
                                        camera_provider=camera_provider)
         self._steps: list = []
@@ -457,7 +458,8 @@ class ProgramatorWindow(QMainWindow):
     def _ensure_camera_view(self, index: int):
         """The BOUND preview window of ONE camera, created lazily.
         Parented to self: closes with the Programator (hence with
-        the session). X closes only that camera.
+        the session). X closes only that camera. Geometry restored
+        from camera{index}_geometry (BEFORE show), saved on close.
 
         Injected windows (tests) win over creation — checked FIRST,
         so a stub in _camera_views works without any provider.
@@ -468,7 +470,8 @@ class ProgramatorWindow(QMainWindow):
             return None
         from Automation.camera_gui import CameraPreviewWindow
         win = CameraPreviewWindow(self._camera_provider(index),
-                                 index=index, parent=self)
+                                  index=index, parent=self,
+                                  settings=self._cam_settings)
         self._camera_views[index] = win
         return win
 
@@ -663,6 +666,16 @@ class ProgramatorWindow(QMainWindow):
         self.error_label.setText(msg)
 
     def closeEvent(self, event) -> None:
+        # END OF SESSION closes the cameras too (product decision):
+        # the preview windows are parented here, so they close with
+        # us — but a parent-close does NOT run their closeEvent in a
+        # guaranteed order, hence: save geometries + close cameras
+        # EXPLICITLY, before the runner teardown.
+        for view in self._camera_views.values():
+            if hasattr(view, "save_geometry"):
+                view.save_geometry()
+            if hasattr(view, "preview"):
+                view.preview.service.close_camera()
         if self._runner.is_running():
             self._runner.stop()
         self.closed.emit()
