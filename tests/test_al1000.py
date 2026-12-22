@@ -1,10 +1,12 @@
 """AL1000Driver tests — ported from __main__ (12 scenarios) + the
-idempotent STOP + Safe Mode + the EMULATED purge.
+idempotent STOP + Safe Mode + the EMULATED purge + the PLAIN-RAT
+hardware finding.
 
 FakeTransport as a FACTORY (fixture) — a fresh instance per test;
 the epics lesson: state shared between tests = a pad in the second.
-The fake mirrors the REAL firmware finding: PUR answers a bare
-'?' — but the driver never sends PUR anymore (purge is emulated).
+The fake mirrors the REAL firmware findings: PUR answers a bare
+'?' (the driver never sends it — purge is emulated) and the RAT
+C/I qualifiers would too (the driver sends PLAIN RAT only).
 """
 
 from __future__ import annotations
@@ -113,6 +115,21 @@ def test_number_format():
             _fmt(bad)
 
 
+def test_plain_rat_only(pump):
+    """HARDWARE FINDING (the frozen point-1 mystery): this firmware
+    rejects the RAT C qualifier with bare '?' — the driver must
+    send PLAIN RAT everywhere, including in-run changes."""
+    d, t = pump
+    d.query_version()
+    d.execute(Op.SET_RATE, value=250, unit="mL/h")
+    assert t.sent[-1] == "RAT 250 MH"
+    d.execute(Op.START)
+    d.execute(Op.SET_RATE, value=125.5, unit="μL/min")
+    assert t.sent[-1] == "RAT 125.5 UM"      # NOT "RAT C 125.5 UM"
+    assert not any(c.startswith("RAT C") for c in t.sent)
+    d.execute(Op.STOP)
+
+
 def test_dia_set_resyncs_vol(pump):
     """4. DIA set: the diameter cache + a VOL refresh from the
     pump."""
@@ -195,17 +212,17 @@ def test_stop_idempotent(pump):
 
 def test_purge_emulation(pump):
     """PURGE emulated (the firmware answers bare '?' to PUR):
-    save rate -> RAT C max (Appendix A) -> RUN; STOP restores the
-    saved rate. Ø14.43 -> max 370.2 mL/h (4-digit format!)."""
+    save rate -> PLAIN RAT max (Appendix A) -> RUN; STOP restores
+    the saved rate. Ø14.43 -> max 370.2 mL/h (4-digit format!)."""
     d, t = pump
     d.query_version()
     d.execute(Op.SET_RATE, value=100, unit="mL/h")
     d.execute(Op.PURGE)
-    assert t.sent[-2:] == ["RAT C 370.2 MH", "RUN"]
+    assert t.sent[-2:] == ["RAT 370.2 MH", "RUN"]
     st = d.poll()
     assert st.running and st.rate == 370.2
     d.execute(Op.STOP)
-    assert t.sent[-1] == "RAT C 100 MH"           # restored
+    assert t.sent[-1] == "RAT 100 MH"           # restored, PLAIN
     st = d.poll()
     assert not st.running and st.rate == 100.0
 
@@ -220,7 +237,7 @@ def test_purge_twice_keeps_saved_rate(pump):
     d.execute(Op.PURGE)
     assert t.sent[-1] == "RUN"
     d.execute(Op.STOP)
-    assert t.sent[-1] == "RAT C 50 MH"
+    assert t.sent[-1] == "RAT 50 MH"
 
 
 def test_purge_needs_diameter(pump):
@@ -253,18 +270,16 @@ def test_caps_declarative():
 
 
 def test_saf_arming_removed(pump):
-    """RAT C in a run stays (that is not SAF) — but the arming at
-    RUN/STOP/PUR is withdrawn in Basic mode: clean RUN/STP without
-    SAF."""
+    """In Basic mode no SAF arming at RUN/STOP: clean RUN/STP
+    without SAF (the Safe Mode path is exercised by
+    test_safe_mode_roundtrip)."""
     d, t = pump
     d.query_version()
     d.execute(Op.SET_RATE, value=250, unit="mL/h")
     d.execute(Op.START)
     assert t.sent[-1] == "RUN"          # NOT "SAF 10" + "RUN"
-    d.execute(Op.SET_RATE, value=125.5, unit="μL/min")
-    assert t.sent[-1] == "RAT C 125.5 UM"
     d.execute(Op.STOP)
-    assert t.sent[-1] == "STP"          # NOT "SAF 0" + "STP"
+    assert t.sent[-1] == "STP"           # NOT "SAF 0" + "STP"
 
 
 def test_safe_mode_roundtrip():

@@ -11,13 +11,18 @@ a value in mL or uL — the driver converts to the pump's units on
 SET and reports the target in pump units (VOL synced at
 identification and after every DIA change).
 
-PURGE IS EMULATED: this firmware's RS-232 parser does not know the
-PUR command (hardware finding: a bare '?' — keypad-purge is a
-separate firmware path). Emulation: save the current rate, set the
-Appendix-A maximum for the syringe (RAT C — legal in every state,
-does not clear a pause), RUN; Op.STP restores the saved rate. NOTE:
-an emulated purge honors a set volume target (a run stops at it) —
-surfaced in the GUI confirm dialog.
+HARDWARE FINDINGS baked into this driver (this firmware deviates
+from the manual — bare '?' answers):
+  - PUR is unknown to the RS-232 parser -> PURGE IS EMULATED:
+    save the current rate, set the Appendix-A maximum for the
+    syringe, RUN; Op.STP restores the saved rate. An emulated purge
+    honors a set volume target — surfaced in the GUI dialog.
+  - 'RAT C' (the C/I qualifiers) is unknown too — the frozen
+    point-1 mystery ('RAT not recognized while a procedure runs'):
+    every rate change in a run/pause used RAT C. PLAIN 'RAT' only —
+    the keypad path, must parse. Tradeoff: a plain RAT in a pause
+    resets the pump program to phase 1 — harmless (the internal
+    program is trivial: RATE + STOP; procedures run over RS-232).
 
 User-facing error texts go through QCoreApplication.translate with
 the "al1000" context — static and thread-safe (the driver is
@@ -233,10 +238,12 @@ class AL1000Driver(BasePumpDriver):
                     max_v = MAX_RATE_COEF * self._diameter ** 2
                     arg = _fmt_purge_rate(max_v)
                     self._purge_saved = (self._rate, self._rate_unit)
-                    # RAT C: legal in every state, does NOT clear
-                    # a pause (manual) — a purge from a paused
-                    # program resumes it at max rate
-                    self._req(f"RAT C {arg} MH")
+                    # PLAIN RAT (this firmware rejects the C
+                    # qualifier with bare '?' — the same finding as
+                    # PUR). Side effect in a pause: the program
+                    # resets to phase 1 — harmless (trivial internal
+                    # program; procedures run over RS-232).
+                    self._req(f"RAT {arg} MH")
                     if self.safe_mode:
                         self._req(f"SAF {self._current_saf()}")
                     resp = self._req("RUN")
@@ -247,10 +254,13 @@ class AL1000Driver(BasePumpDriver):
                 if unit not in UNIT_TO_AL:
                     raise PumpCommandError(_tr(f"unknown unit: {unit}"))
                 v = _fmt(float(kw["value"]))
-                # a plain RAT in a pause would reset the program to
-                # phase 1 (manual: RAT C does not clear the pause)
-                rat = "RAT C" if self._last_status in "IWPT" else "RAT"
-                resp = self._req(f"{rat} {v} {UNIT_TO_AL[unit]}")
+                # PLAIN RAT ALWAYS: this firmware rejects 'RAT C'
+                # with bare '?' (hardware finding — the frozen
+                # point-1 'RAT not recognized while a procedure
+                # runs': every in-run change used RAT C). Plain RAT
+                # is the keypad path. In a pause it resets the
+                # program to phase 1 — accepted (see the docstring).
+                resp = self._req(f"RAT {v} {UNIT_TO_AL[unit]}")
             case Op.SET_DIRECTION:
                 d = kw["direction"]
                 if d not in ("INF", "WDR", "REV"):
@@ -325,17 +335,17 @@ class AL1000Driver(BasePumpDriver):
     # ------------------------------------------------------- helpers
 
     def _restore_after_purge(self) -> None:
-        """After a purge-STOP: bring back the pre-purge rate (RAT C
-        is legal in every state — a pause is NOT cleared). Best
-        effort: a rejected restore leaves the purge rate as the
-        honest cache."""
+        """After a purge-STOP: bring back the pre-purge rate. PLAIN
+        RAT (the C qualifier is firmware-rejected). Best effort: a
+        rejected restore leaves the purge rate as the honest
+        cache."""
         self._purging = False
         rate, unit = self._purge_saved or (None, None)
         self._purge_saved = None
         if rate is None:
             return
         try:
-            self._req(f"RAT C {_fmt(rate)} {UNIT_TO_AL[unit]}")
+            self._req(f"RAT {_fmt(rate)} {UNIT_TO_AL[unit]}")
         except PumpCommandError:
             return            # cache keeps the purge rate — the truth
         self._rate, self._rate_unit = rate, unit
