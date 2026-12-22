@@ -331,8 +331,9 @@ class PumpWindow(QWidget):
     def _default_confirm_purge(self) -> bool:
         return QMessageBox.question(
             self, self.tr("Purge"),
-            self.tr("Purge = full speed in the current direction. "
-                    "Continue?")
+            self.tr("Purge = full speed in the current direction.\n"
+                    "NOTE (emulated purge): a set volume target "
+                    "still stops it.\nContinue?")
         ) == QMessageBox.StandardButton.Yes
 
     # --------------------------------------------------------- status slots

@@ -1,42 +1,26 @@
 {
   "rows": [
     [
-      null,
-      "demo",
+      "COM7",
+      "wpi-al1000",
       {
-        "diameter": 10.0,
-        "force": 50.0
-      }
-    ],
-    [
-      null,
-      "demo",
-      {
-        "diameter": 10.0,
-        "force": 50.0
-      }
-    ],
-    [
-      null,
-      "demo",
-      {
-        "diameter": 10.0,
-        "force": 50.0
+        "diameter": 10.0
       }
     ]
   ],
   "safety_timer": 10,
   "poll_period": 0.25,
   "al1000_safe_mode": false,
-  "pump1_geometry": "AdnQywADAAAAAAAUAAAADQAAATAAAAFSAAAAFAAAACsAAAEwAAABUgAAAAAAAAAABgAAAAAUAAAAKwAAATAAAAFS",
+  "pump1_geometry": "AdnQywADAAAAAAAUAAAADQAAATAAAAE8AAAAFAAAACsAAAEwAAABPAAAAAAAAAAABgAAAAAUAAAAKwAAATAAAAE8",
   "pump2_geometry": "AdnQywADAAAAAAE4AAAADwAAAlQAAAFUAAABOAAAAC0AAAJUAAABVAAAAAAAAAAABgAAAAE4AAAALQAAAlQAAAFU",
   "pump3_geometry": "AdnQywADAAAAAAJdAAAAEQAAA3kAAAFWAAACXQAAAC8AAAN5AAABVgAAAAAAAAAABgAAAAJdAAAALwAAA3kAAAFW",
-  "main_geometry": "AdnQywADAAAAAAANAAACWQAAA0QAAAMgAAAADQAAAncAAANEAAADIAAAAAAAAAAABgAAAAANAAACdwAAA0QAAAMg",
+  "main_geometry": "AdnQywADAAAAAAANAAACWQAAA0QAAALkAAAADQAAAncAAANEAAAC5AAAAAAAAAAABgAAAAANAAACdwAAA0QAAALk",
   "programator_geometry": "AdnQywADAAAAAAODAAAAEwAABfAAAAMOAAADgwAAADEAAAXwAAADDgAAAAAAAAAABgAAAAODAAAAMQAABfAAAAMO",
   "pump3_settings_collapsed": true,
   "pump2_settings_collapsed": true,
   "pump1_settings_collapsed": true,
   "language": "en",
-  "camera0_geometry": "AdnQywADAAAAAAAuAAAA2QAAAg0AAAJaAAAALgAAAPcAAAINAAACWgAAAAAAAAAABgAAAAAuAAAA9wAAAg0AAAJa",
-  "camera1_geometry": "AdnQywADAAAAAAHyAAAAxQAAA9EAAAJGAAAB8gAAAOMAAAPRAAACRgAAAAAAAAAABgAAAAHyAAAA4wAAA9EAAAJG"
+  "camera0_geometry": "AdnQywADAAAAAAAOAAABEAAAAe0AAAKRAAAADgAAAS4AAAHtAAACkQAAAAAAAAAABgAAAAAOAAABLgAAAe0AAAKR",
+  "camera1_geometry": "AdnQywADAAAAAAISAAAA2gAAA/EAAAJbAAACEgAAAPgAAAPxAAACWwAAAAAAAAAABgAAAAISAAAA+AAAA/EAAAJb",
+  "camera2_geometry": "AdnQywADAAAAAANmAAAA1AAABUUAAAJVAAADZgAAAPIAAAVFAAACVQAAAAAAAAAABgAAAANmAAAA8gAABUUAAAJV"
 }

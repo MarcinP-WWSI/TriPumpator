@@ -7,9 +7,15 @@ the transport is called with until=response_complete instead of a
 terminator.
 
 The model's limitations are mirrored in capabilities (the GUI
-adapts itself): no purge, tvolume/ttime in mL/µL/s. The GUI has
-ONE rate field, the pump two rates (irate/wrate) — the driver sets
-both to the same value.
+adapts itself): tvolume/ttime in mL/µL/s. The GUI has ONE rate
+field, the pump two rates (irate/wrate) — the driver sets both to
+the same value.
+
+PURGE IS EMULATED (the protocol has no purge): save the current
+rate, set irate+wrate to the 'irate lim' maximum (synced at
+identification and after DIA), run in the current direction;
+Op.STOP restores the saved rate. NOTE: an emulated purge honors a
+set volume target — surfaced in the GUI confirm dialog.
 
 Changing the diameter wipes rate/tvolume on the pump (the limits
 depend on the syringe) — after SET_DIAMETER the caches are
@@ -75,7 +81,7 @@ class P11EliteDriver(BasePumpDriver):
         target_volume=True,
         target_time=True,  # ttime / cttime
         dispensed_query=True,  # status reports the volume in fL
-        purge=False,  # the protocol has no purge equivalent
+        purge=True,  # EMULATED — see the module docstring
         diameter_setting=True,
         diameter_range=(0.103, 50.0),
         force_setting=True,         # the FORCE command (1-100%)
@@ -107,6 +113,9 @@ class P11EliteDriver(BasePumpDriver):
         self._rate_unit: str = "mL/h"
         self._min_ml_h: float | None = None
         self._max_ml_h: float | None = None
+        # emulated purge state
+        self._purging = False
+        self._purge_saved: float | None = None      # rate in mL/h
 
     # ------------------------------------------------------------ core
 
@@ -218,6 +227,30 @@ class P11EliteDriver(BasePumpDriver):
             case Op.STOP:
                 _, prompt = self._req("stop")
                 self._apply_prompt(prompt)
+                if self._purging:
+                    self._restore_after_purge()
+            case Op.PURGE:
+                # EMULATED (no purge in the protocol): max rate from
+                # 'irate lim' + run in the current direction.
+                if self._purging:
+                    _, prompt = self._req(
+                        "irun" if self._direction == "INF" else "wrun")
+                    self._apply_prompt(prompt)   # re-kick, saved intact
+                else:
+                    if self._max_ml_h is None:
+                        raise PumpCommandError(_tr(
+                            "rate limits unknown — set the diameter "
+                            "before purging"))
+                    self._purge_saved = self._rate
+                    arg = f"{_fmt(self._max_ml_h)} {GUI_RATE_TO_P11['mL/h']}"
+                    self._req(f"irate {arg}")
+                    _, prompt = self._req(f"wrate {arg}")
+                    self._apply_prompt(prompt)
+                    _, prompt = self._req(
+                        "irun" if self._direction == "INF" else "wrun")
+                    self._apply_prompt(prompt)
+                    self._purging = True
+                    self._rate, self._rate_unit = self._max_ml_h, "mL/h"
             case Op.SET_RATE:
                 unit = norm_unit(kw.get("unit", "mL/h"))
                 if unit not in GUI_RATE_TO_P11:
@@ -326,6 +359,25 @@ class P11EliteDriver(BasePumpDriver):
             return (_tr(f"rate {value:g} {unit} out of the pump range: ")
                     + f"{self._min_ml_h:.3g}–{self._max_ml_h:.4g} mL/h")
         return None
+
+    # ------------------------------------------------------- purge helpers
+
+    def _restore_after_purge(self) -> None:
+        """After a purge-STOP: bring back the pre-purge rate
+        (irate+wrate). Best effort: a rejected restore leaves the
+        purge rate as the honest cache."""
+        self._purging = False
+        rate = self._purge_saved
+        self._purge_saved = None
+        if rate is None:
+            return
+        try:
+            arg = f"{_fmt(rate)} {GUI_RATE_TO_P11['mL/h']}"
+            self._req(f"irate {arg}")
+            self._req(f"wrate {arg}")
+        except PumpCommandError:
+            return                    # cache keeps the purge rate — truth
+        self._rate, self._rate_unit = rate, "mL/h"
 
     def _status(self) -> PumpStatus:
         return PumpStatus(

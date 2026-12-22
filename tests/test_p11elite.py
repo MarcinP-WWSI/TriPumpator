@@ -1,4 +1,4 @@
-"""P11EliteDriver tests — ported from __main__.
+"""P11EliteDriver tests — ported from __main__ + the EMULATED purge.
 
 FakeP11 as a modular class (an instance in the fixture — fresh per
 test).
@@ -13,8 +13,7 @@ from core.pump.models.p11elite import P11EliteDriver, parse_ttime
 
 
 class FakeP11:
-    """A Pump 11 for driver tests in isolation (identical to
-    __main__)."""
+    """A Pump 11 for driver tests in isolation."""
 
     def __init__(self):
         self.sent: list[str] = []
@@ -144,6 +143,33 @@ def test_identify(pump):
     assert d._rate == 90.0 and d._rate_unit == "mL/h"
     assert abs(d._min_ml_h - 1.503e-3) < 1e-6
     assert abs(d._max_ml_h - 1561.2) < 1e-6
+
+
+def test_purge_emulation(pump):
+    """PURGE emulated: irate+wrate to the 'irate lim' maximum +
+    irun; STOP restores the saved rate. 26.02 m/min -> 1561.2
+    mL/h."""
+    d, t = pump
+    d.query_version()
+    assert P11EliteDriver.capabilities.purge is True  # the GUI shows it
+    t.running = False
+    d.execute(Op.PURGE)
+    assert t.sent[-3:] == ["irate 1561.2 m/h", "wrate 1561.2 m/h",
+                           "irun"]
+    assert d._purging and d._rate == 1561.2
+    d.execute(Op.STOP)
+    assert t.sent[-3:] == ["stop", "irate 90 m/h", "wrate 90 m/h"]
+    assert not d._purging and d._rate == 90.0
+
+
+def test_purge_needs_limits(pump):
+    """Limits unknown (no 'irate lim') -> purge refuses, nothing
+    sent."""
+    d, t = pump
+    d.query_version()
+    d._max_ml_h = None
+    with pytest.raises(PumpCommandError):
+        d.execute(Op.PURGE)
 
 
 def test_set_rate_dual(pump):

@@ -1,4 +1,4 @@
-"""WPI AL-1000 driver — Basic mode (WPI manual, pp. 30–39).
+"""WPI AL-1000 driver — Basic mode (WPI manual, pp. 30-39).
 
 One pump per port: the network address is fixed (0), as it is the
 only resident of the bus. Direction/limits caches are kept on the
@@ -7,9 +7,17 @@ statuses.
 
 Volumes: VOL on the pump is in PUMP UNITS (set by the syringe
 diameter, overridable via the VOL UL/ML command). The GUI may pass
-a value in mL or µL — the driver converts to the pump's units on
+a value in mL or uL — the driver converts to the pump's units on
 SET and reports the target in pump units (VOL synced at
 identification and after every DIA change).
+
+PURGE IS EMULATED: this firmware's RS-232 parser does not know the
+PUR command (hardware finding: a bare '?' — keypad-purge is a
+separate firmware path). Emulation: save the current rate, set the
+Appendix-A maximum for the syringe (RAT C — legal in every state,
+does not clear a pause), RUN; Op.STP restores the saved rate. NOTE:
+an emulated purge honors a set volume target (a run stops at it) —
+surfaced in the GUI confirm dialog.
 
 User-facing error texts go through QCoreApplication.translate with
 the "al1000" context — static and thread-safe (the driver is
@@ -58,6 +66,21 @@ def _fmt(v: float) -> str:
     return s
 
 
+def _fmt_purge_rate(v: float) -> str:
+    """The emulated-purge rate for <float>: 4 digits are tight
+    (Ø14.43 -> 370.2), so step down the precision until it fits."""
+    for r in (round(v, 1), round(v)):
+        if r <= 0:
+            break
+        try:
+            return _fmt(r)
+        except PumpCommandError:
+            continue
+    raise PumpCommandError(
+        _tr(f"purge rate {v:g} does not fit the pump format "
+            f"(syringe too small?)"))
+
+
 class AL1000Driver(BasePumpDriver):
     capabilities = PumpCapabilities(
         name="WPI AL-1000",
@@ -68,7 +91,7 @@ class AL1000Driver(BasePumpDriver):
         volume_units=("mL", "µL"),
         target_volume=True,
         dispensed_query=True,
-        purge=True,
+        purge=True,                 # EMULATED — see the module docstring
         diameter_setting=True,
         diameter_range=(0.1, 50.0),
         set_rate_while_running=True,
@@ -106,6 +129,9 @@ class AL1000Driver(BasePumpDriver):
         self._vol_unit: str = "mL"                 # the pump's volume units
         self._safety_timeout: int | None = None  # sec; None = unknown
         self._safety_fault = False  # an A?T seen since the last sync
+        # emulated purge state
+        self._purging = False
+        self._purge_saved: tuple | None = None     # (rate, unit)
 
     # ------------------------------------------------------------ core
 
@@ -193,10 +219,29 @@ class AL1000Driver(BasePumpDriver):
                                 f"running (status {chk.status!r})"))
                     else:
                         resp = chk      # the pump stands — goal met
+                if self._purging and not resp.is_alarm:
+                    self._restore_after_purge()
             case Op.PURGE:
-                if self.safe_mode:
-                    self._req(f"SAF {self._current_saf()}")
-                resp = self._req("PUR")
+                # EMULATED (no PUR in this firmware — bare '?').
+                if self._purging:
+                    resp = self._req("RUN")   # re-kick, saved rate intact
+                else:
+                    if self._diameter is None:
+                        raise PumpCommandError(_tr(
+                            "syringe diameter unknown — set the "
+                            "diameter before purging"))
+                    max_v = MAX_RATE_COEF * self._diameter ** 2
+                    arg = _fmt_purge_rate(max_v)
+                    self._purge_saved = (self._rate, self._rate_unit)
+                    # RAT C: legal in every state, does NOT clear
+                    # a pause (manual) — a purge from a paused
+                    # program resumes it at max rate
+                    self._req(f"RAT C {arg} MH")
+                    if self.safe_mode:
+                        self._req(f"SAF {self._current_saf()}")
+                    resp = self._req("RUN")
+                    self._purging = True
+                    self._rate, self._rate_unit = float(arg), "mL/h"
             case Op.SET_RATE:
                 unit = norm_unit(kw.get("unit", "mL/h"))
                 if unit not in UNIT_TO_AL:
@@ -278,6 +323,22 @@ class AL1000Driver(BasePumpDriver):
         return None
 
     # ------------------------------------------------------- helpers
+
+    def _restore_after_purge(self) -> None:
+        """After a purge-STOP: bring back the pre-purge rate (RAT C
+        is legal in every state — a pause is NOT cleared). Best
+        effort: a rejected restore leaves the purge rate as the
+        honest cache."""
+        self._purging = False
+        rate, unit = self._purge_saved or (None, None)
+        self._purge_saved = None
+        if rate is None:
+            return
+        try:
+            self._req(f"RAT C {_fmt(rate)} {UNIT_TO_AL[unit]}")
+        except PumpCommandError:
+            return            # cache keeps the purge rate — the truth
+        self._rate, self._rate_unit = rate, unit
 
     def _sync_direction(self):
         resp = self._req("DIR")

@@ -1,8 +1,10 @@
-"""AL1000Driver tests — ported from __main__ (12 scenarios + the
-idempotent STOP + Safe Mode).
+"""AL1000Driver tests — ported from __main__ (12 scenarios) + the
+idempotent STOP + Safe Mode + the EMULATED purge.
 
 FakeTransport as a FACTORY (fixture) — a fresh instance per test;
 the epics lesson: state shared between tests = a pad in the second.
+The fake mirrors the REAL firmware finding: PUR answers a bare
+'?' — but the driver never sends PUR anymore (purge is emulated).
 """
 
 from __future__ import annotations
@@ -15,8 +17,7 @@ from core.transport.protocol_al1000 import STX, ETX
 
 
 class FakeTransport:
-    """A minimal AL-1000 for driver tests in isolation (identical
-    to the old __main__ block — behavior unchanged)."""
+    """A minimal AL-1000 for driver tests in isolation."""
 
     def __init__(self):
         self.sent, self.running = [], False
@@ -64,7 +65,7 @@ class FakeTransport:
                 self.target = float(cmd.split()[1])
                 return r(status=st)
             return r(f"{self.target:g}ML", st)     # query
-        if cmd in ("RUN", "PUR"):
+        if cmd == "RUN":
             self.running = True
             return r(status="I")
         if cmd == "STP":
@@ -192,6 +193,45 @@ def test_stop_idempotent(pump):
     assert st.running is False and t.sent[-1] == "STP"
 
 
+def test_purge_emulation(pump):
+    """PURGE emulated (the firmware answers bare '?' to PUR):
+    save rate -> RAT C max (Appendix A) -> RUN; STOP restores the
+    saved rate. Ø14.43 -> max 370.2 mL/h (4-digit format!)."""
+    d, t = pump
+    d.query_version()
+    d.execute(Op.SET_RATE, value=100, unit="mL/h")
+    d.execute(Op.PURGE)
+    assert t.sent[-2:] == ["RAT C 370.2 MH", "RUN"]
+    st = d.poll()
+    assert st.running and st.rate == 370.2
+    d.execute(Op.STOP)
+    assert t.sent[-1] == "RAT C 100 MH"           # restored
+    st = d.poll()
+    assert not st.running and st.rate == 100.0
+
+
+def test_purge_twice_keeps_saved_rate(pump):
+    """PURGE during a purge: just RUN again — the SAVED rate is not
+    overwritten with the purge rate."""
+    d, t = pump
+    d.query_version()
+    d.execute(Op.SET_RATE, value=50, unit="mL/h")
+    d.execute(Op.PURGE)
+    d.execute(Op.PURGE)
+    assert t.sent[-1] == "RUN"
+    d.execute(Op.STOP)
+    assert t.sent[-1] == "RAT C 50 MH"
+
+
+def test_purge_needs_diameter(pump):
+    """No diameter (never synced) -> purge refuses, nothing sent."""
+    d, t = pump
+    d._diameter = None
+    with pytest.raises(PumpCommandError):
+        d.execute(Op.PURGE)
+    assert t.sent == []            # nothing on the wire
+
+
 def test_command_error_raises():
     """10. A command error -> an exception with the code."""
     class _BadTransport(FakeTransport):
@@ -206,17 +246,16 @@ def test_command_error_raises():
 
 def test_caps_declarative():
     """11. Declarative: time target and force — absent from the
-    AL-1000 protocol."""
+    AL-1000 protocol; purge IS declared (emulated)."""
     assert AL1000Driver.capabilities.target_time is False
     assert AL1000Driver.capabilities.force_setting is False
+    assert AL1000Driver.capabilities.purge is True
 
 
-# @pytest.mark.xfail(reason="SAF withdrawn: SAF>0 = Safe Mode (CRC); "
-#                          "returns with protocol_al1000_safe (plan A)",
-#                    strict=True)
 def test_saf_arming_removed(pump):
     """RAT C in a run stays (that is not SAF) — but the arming at
-    RUN/STOP/PUR is withdrawn: clean RUN/STP/PUR without SAF."""
+    RUN/STOP/PUR is withdrawn in Basic mode: clean RUN/STP without
+    SAF."""
     d, t = pump
     d.query_version()
     d.execute(Op.SET_RATE, value=250, unit="mL/h")
@@ -232,8 +271,7 @@ def test_safe_mode_roundtrip():
     """Safe Mode in the driver: CRC frames, SAF armed at RUN,
     disarmed at STOP (the producer's golden-tested grammar)."""
     from core.transport.protocol_al1000_safe import (
-        build_safe_command, crc16_ccitt, STX as SSTX,
-        ETX as SETX,
+        crc16_ccitt, STX as SSTX, ETX as SETX,
     )
 
     class SafeFake:
@@ -244,7 +282,6 @@ def test_safe_mode_roundtrip():
             self.running = False
 
         def request(self, frame, terminator=None, until=None):
-            # decode the command: data = frame[2:-3]
             text = frame[2:-3].decode("ascii").strip()
             self.sent.append(text)
             data = self._reply_for(text)
